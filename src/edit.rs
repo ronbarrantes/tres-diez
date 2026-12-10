@@ -368,18 +368,15 @@ fn faces_by_edge(poly: &PolyMesh) -> HashMap<Edge, Vec<usize>> {
     map
 }
 
-/// Loop cut: from each selected edge, runs through the ring of four-sided
-/// faces across it and cuts them all the way round, `cuts` times, evenly.
-/// The new loops are selected.
-pub fn loop_cut(poly: &PolyMesh, sel: &Selection, cuts: u32) -> Done {
-    let start = sel.edge_set(poly);
-    if start.is_empty() {
-        return Err("Select an edge across the faces to cut (edges: 2)".into());
-    }
-    let cuts = cuts.clamp(1, 64) as usize;
-    let by_edge = faces_by_edge(poly);
-    // The ring: edges to cut, and each four-sided face crossed, with the
-    // position of the cut edge in it.
+/// The ring across edges: the edges, and each four-sided face crossed
+/// with the position of the crossed edge in it.
+type Ring = (BTreeSet<Edge>, HashMap<usize, usize>);
+
+fn ring(
+    poly: &PolyMesh,
+    by_edge: &HashMap<Edge, Vec<usize>>,
+    start: BTreeSet<Edge>,
+) -> Result<Ring, String> {
     let mut ring: BTreeSet<Edge> = BTreeSet::new();
     let mut crossed: HashMap<usize, usize> = HashMap::new();
     let mut todo: Vec<Edge> = start.into_iter().collect();
@@ -407,6 +404,19 @@ pub fn loop_cut(poly: &PolyMesh, sel: &Selection, cuts: u32) -> Done {
             }
         }
     }
+    Ok((ring, crossed))
+}
+
+/// Loop cut: from each selected edge, runs through the ring of four-sided
+/// faces across it and cuts them all the way round, `cuts` times, evenly.
+/// The new loops are selected.
+pub fn loop_cut(poly: &PolyMesh, sel: &Selection, cuts: u32) -> Done {
+    let start = sel.edge_set(poly);
+    if start.is_empty() {
+        return Err("Select an edge across the faces to cut (edges: 2)".into());
+    }
+    let cuts = cuts.clamp(1, 64) as usize;
+    let (ring, crossed) = ring(poly, &faces_by_edge(poly), start)?;
     // New corners along each cut edge, from its smaller corner.
     let mut out = poly.clone();
     let mut points: HashMap<Edge, Vec<u32>> = HashMap::new();
@@ -865,6 +875,181 @@ pub fn flip(poly: &PolyMesh, faces: &BTreeSet<usize>) -> PolyMesh {
         }
     }
     out
+}
+
+/// Gives the shape walls `thickness` mm thick, inward (negative:
+/// outward). A closed shape becomes hollow inside; an open one (e.g. a
+/// box without its top) gets walls and a rim, like a case.
+pub fn shell(poly: &PolyMesh, thickness: f32) -> Result<PolyMesh, String> {
+    if poly.faces.is_empty() {
+        return Err("Nothing to shell".into());
+    }
+    let nv = poly.positions.len();
+    // Each corner moves so it's `thickness` from every face around it, so
+    // flat sides stay exactly that thick.
+    let mut normals: Vec<Vec<Vec3>> = vec![Vec::new(); nv];
+    for f in 0..poly.faces.len() {
+        let n = poly.normal(f);
+        if n == Vec3::ZERO {
+            continue;
+        }
+        for &v in &poly.faces[f] {
+            let list = &mut normals[v as usize];
+            if !list.iter().any(|m| m.dot(n) > 0.9999) {
+                list.push(n);
+            }
+        }
+    }
+    let mut out = poly.clone();
+    let inner: Vec<u32> = (0..nv)
+        .map(|v| {
+            out.positions
+                .push(poly.positions[v] + offset(&normals[v], thickness));
+            out.positions.len() as u32 - 1
+        })
+        .collect();
+    let mut uses: HashMap<Edge, u32> = HashMap::new();
+    for f in &poly.faces {
+        for (a, b) in PolyMesh::face_edges(f) {
+            *uses.entry(edge(a, b)).or_default() += 1;
+        }
+    }
+    for f in &poly.faces {
+        out.faces
+            .push(f.iter().rev().map(|&v| inner[v as usize]).collect());
+        for (a, b) in PolyMesh::face_edges(f) {
+            if uses[&edge(a, b)] == 1 {
+                out.faces
+                    .push(vec![b, a, inner[a as usize], inner[b as usize]]);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The move that puts a corner `t` behind each of its faces' planes.
+fn offset(normals: &[Vec3], t: f32) -> Vec3 {
+    match normals {
+        [] => Vec3::ZERO,
+        [n] => -*n * t,
+        [n1, n2] => {
+            // In the plane of the two normals: o.n1 = o.n2 = -t.
+            let c = n1.dot(*n2);
+            let k = -t / (1.0 + c);
+            (*n1 + *n2) * k
+        }
+        many => {
+            let a = many.iter().fold(glam::Mat3::ZERO, |a, n| {
+                a + glam::Mat3::from_cols(*n * n.x, *n * n.y, *n * n.z)
+            });
+            let b = many.iter().fold(Vec3::ZERO, |b, n| b - *n * t);
+            let size = (a.x_axis.x + a.y_axis.y + a.z_axis.z) / 3.0;
+            let a = if a.determinant() > 1e-3 * size.powi(3) {
+                a
+            } else {
+                // Nearly flat around this corner: lean on the average.
+                a + glam::Mat3::IDENTITY * (0.05 * size)
+            };
+            a.inverse() * b
+        }
+    }
+}
+
+/// Sets one coordinate of every selected point, e.g. to line them up on
+/// a plane (`at z 0`) or put one point exactly somewhere.
+pub fn set_coordinate(poly: &PolyMesh, sel: &Selection, axis: usize, value: f32) -> Done {
+    let points = sel.point_set(poly);
+    if points.is_empty() {
+        return Err("Select points to place first".into());
+    }
+    let mut out = poly.clone();
+    for &v in &points {
+        out.positions[v as usize][axis] = value;
+    }
+    Ok((out, sel.clone()))
+}
+
+/// The edge loop through an edge: straight on through each corner that
+/// has four edges, both ways, until it closes or ends.
+pub fn edge_loop(poly: &PolyMesh, start: Edge) -> BTreeSet<Edge> {
+    let by_edge = faces_by_edge(poly);
+    let mut at: HashMap<u32, Vec<Edge>> = HashMap::new();
+    for &e in by_edge.keys() {
+        at.entry(e.0).or_default().push(e);
+        at.entry(e.1).or_default().push(e);
+    }
+    let shares_face = |x: &Edge, y: &Edge| {
+        let fx = by_edge.get(x).map_or(&[][..], |v| &v[..]);
+        let fy = by_edge.get(y).map_or(&[][..], |v| &v[..]);
+        fx.iter().any(|f| fy.contains(f))
+    };
+    let mut found = BTreeSet::from([start]);
+    for first in [start.1, start.0] {
+        let (mut e, mut v) = (start, first);
+        loop {
+            let edges = &at[&v];
+            if edges.len() != 4 {
+                break;
+            }
+            let Some(&next) = edges.iter().find(|n| **n != e && !shares_face(n, &e)) else {
+                break;
+            };
+            if !found.insert(next) {
+                break;
+            }
+            v = if next.0 == v { next.1 } else { next.0 };
+            e = next;
+        }
+    }
+    found
+}
+
+/// The ring of four-sided faces across an edge.
+pub fn face_loop(poly: &PolyMesh, across: Edge) -> BTreeSet<usize> {
+    ring(poly, &faces_by_edge(poly), BTreeSet::from([across]))
+        .map(|(_, faces)| faces.into_keys().collect())
+        .unwrap_or_default()
+}
+
+/// Selects one step further out (`grow`) or in.
+pub fn grow(poly: &PolyMesh, sel: &Selection, grow: bool) -> Selection {
+    let points = sel.point_set(poly);
+    let mut near: HashMap<u32, BTreeSet<u32>> = HashMap::new();
+    for (a, b) in poly.edges() {
+        near.entry(a).or_default().insert(b);
+        near.entry(b).or_default().insert(a);
+    }
+    let mut next = Selection::new(Elem::Point);
+    next.points = if grow {
+        points
+            .iter()
+            .flat_map(|v| near.get(v).into_iter().flatten().chain([v]))
+            .copied()
+            .collect()
+    } else {
+        points
+            .iter()
+            .filter(|v| {
+                near.get(v)
+                    .is_none_or(|n| n.iter().all(|u| points.contains(u)))
+            })
+            .copied()
+            .collect()
+    };
+    if sel.mode == Elem::Face && !grow {
+        // Faces at the edge of the selection go.
+        let keep: BTreeSet<usize> = sel
+            .faces
+            .iter()
+            .copied()
+            .filter(|&f| poly.faces[f].iter().all(|v| next.points.contains(v)))
+            .collect();
+        let mut s = Selection::new(Elem::Face);
+        s.faces = keep;
+        return s;
+    }
+    next.set_mode(sel.mode, poly);
+    next
 }
 
 /// A mirror plane: symmetry modeling keeps one side and shows the other
@@ -1362,5 +1547,59 @@ mod tests {
         assert!((moved.distance(Vec3::X * 5.0)).abs() < 1e-5);
         let turned = m.transform(Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2));
         assert!(turned.normal.abs_diff_eq(Vec3::Y, 1e-5));
+    }
+
+    #[test]
+    fn shelling_an_open_box_makes_walls() {
+        let p = cuboid(Vec3::new(20.0, 20.0, 10.0));
+        let top = face_towards(&p, Vec3::Z);
+        let (open, _) = delete(&p, &faces(&p, &[top])).unwrap();
+        let case = shell(&open, 2.0).unwrap();
+        // Outside 20 x 20 x 10, inside 16 x 16 x 8.
+        check(&case, 4000.0 - 16.0 * 16.0 * 8.0);
+        // A closed box goes hollow.
+        let hollow = shell(&p, 1.0).unwrap();
+        let m = hollow.triangulate();
+        assert_eq!(m.open_edges(), 0);
+        assert!((m.volume() - (4000.0 - 18.0 * 18.0 * 8.0)).abs() < 1e-2);
+    }
+
+    #[test]
+    fn loops_and_rings() {
+        // A box cut round twice: three rings of four side faces.
+        let p = cuboid(Vec3::splat(10.0));
+        let vertical = *p
+            .edges()
+            .iter()
+            .find(|&&(a, b)| {
+                let d = p.positions[a as usize] - p.positions[b as usize];
+                d.x == 0.0 && d.y == 0.0
+            })
+            .unwrap();
+        let mut s = Selection::new(Elem::Edge);
+        s.edges.insert(vertical);
+        let (p, cut) = loop_cut(&p, &s, 2).unwrap();
+        let one = *cut.edges.iter().next().unwrap();
+        let lp = edge_loop(&p, one);
+        assert_eq!(lp.len(), 4);
+        let z = p.positions[one.0 as usize].z;
+        assert!(lp
+            .iter()
+            .all(|&(a, b)| p.positions[a as usize].z == z && p.positions[b as usize].z == z));
+        assert_eq!(face_loop(&p, one).len(), 8);
+        // Growing a face takes in its neighbours; shrinking goes back.
+        let mut f = Selection::new(Elem::Point);
+        f.points.insert(one.0);
+        let g = grow(&p, &f, true);
+        assert!(g.points.len() > 1);
+        assert_eq!(grow(&p, &g, false).points.len(), 1);
+    }
+
+    #[test]
+    fn placing_points_exactly() {
+        let p = cuboid(Vec3::splat(10.0));
+        let top = face_towards(&p, Vec3::Z);
+        let (out, _) = set_coordinate(&p, &faces(&p, &[top]), 2, 25.0).unwrap();
+        check(&out, 2500.0);
     }
 }

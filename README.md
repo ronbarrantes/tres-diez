@@ -67,7 +67,9 @@ finishes. It works like Blender's.
 
 - **1**, **2**, **3** pick what clicks select: points, edges or faces.
   **Shift+click** adds or removes, **A** selects all or nothing, **B**
-  then a drag selects everything in a box.
+  then a drag selects everything in a box. **Double-click** (or
+  **Alt+click**) an edge selects its whole loop, or a face the ring of
+  faces around; **]** and **[** grow and shrink the selection.
 - **W**, **E**, **R** move, rotate and scale the selection, with axis
   locks and typed numbers as above.
 - The tools, also on the left and in the **Edit** menu. Each takes a
@@ -85,6 +87,14 @@ finishes. It works like Blender's.
 | Shift+S | smooth | rounds the whole object off (`subdivide` keeps the shape) |
 | X | delete | deletes the selection |
 
+- **Walls** (`shell 1.6`): hollows it into 1.6 mm walls, like a case.
+  The selected faces become the opening; with none selected (or outside
+  edit mode) it's a closed hollow part.
+- **Exact positions**: the panel on the right shows where the selection
+  (or the object) is; drag or click a number to type. `at z 0` puts the
+  selected points flat at height 0, `at 10 0 5` puts their middle there.
+  While moving with **W**, hold **Shift** to snap onto the nearest corner
+  of other geometry.
 - `weld 0.01` merges points closer than 0.01 mm, `relax` evens out the
   selected points, `flip` turns faces inside out. `fill`, `smooth`,
   `subdivide`, `weld` and `flip` also work on a whole object outside edit
@@ -183,6 +193,7 @@ commands. **F1** lists them all.
 | `view top`, `frame`, `ortho` | views |
 | `canvas 100 120 100` | the canvas size, e.g. your printer's |
 | `edit`, `extrude 5`, `inset 2`, `cut 2`... | edit mode and its tools (above) |
+| `shell 1.6`, `at z 0`, `loop`, `grow`, `shrink` | walls, exact positions, selecting (above) |
 | `duplicate`, `mirror x`, `symmetry x`, `array 10 x 12` | copies and mirrors (above) |
 
 ## Build it yourself

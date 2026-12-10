@@ -43,6 +43,9 @@ pub struct Transform {
     /// Cancelling also takes back what started it (an extrude or a
     /// duplicate).
     pub undo_on_cancel: bool,
+    /// The corner it's held by: with Shift, this lands exactly on a corner
+    /// under the pointer.
+    pub anchor: Option<Vec3>,
 }
 
 /// Turns world points into screen points and back, for working out drags.
@@ -86,6 +89,7 @@ impl Transform {
             along: None,
             extrude: false,
             undo_on_cancel: false,
+            anchor: None,
         }
     }
 

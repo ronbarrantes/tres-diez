@@ -91,6 +91,14 @@ pub enum Command {
         scale: f32,
         turn: f32,
     },
+    /// Walls this thick (mm), inward; negative goes outward.
+    Shell(f32),
+    /// Put things exactly: x, y and/or z.
+    At([Option<f32>; 3]),
+    /// Select whole loops through the selected edges or faces.
+    Loop,
+    /// Select one step further out, or in.
+    Grow(bool),
     /// Save the scene; `true` asks where (save as).
     Save(bool),
     /// Start again with an empty scene.
@@ -175,6 +183,22 @@ pub const LIST: &[(&str, &str)] = &[
     ("knife", "cut a face between two points or edges (K)"),
     ("merge", "merge the selected points into one (Shift+M)"),
     ("weld 0.01", "merge points closer than 0.01 mm"),
+    (
+        "shell 1.6",
+        "walls 1.6 mm thick, inward; selected faces become the opening",
+    ),
+    (
+        "at z 0",
+        "put it there: the selected points, or the object's middle (z: bottom)",
+    ),
+    (
+        "loop",
+        "edit mode: select whole loops (or double-click an edge)",
+    ),
+    (
+        "grow / shrink",
+        "edit mode: select a step further out or in (] [)",
+    ),
     (
         "fill",
         "fill holes, or make a face through 3+ points (Shift+F)",
@@ -364,7 +388,29 @@ pub fn parse(line: &str) -> Result<Command, String> {
             [n] => Command::Inset(Some(positive(*n)?)),
             _ => return Err("inset takes one number: how far in, in mm".into()),
         },
-        "cut" | "loopcut" | "loop" => Command::LoopCut(count(1, 64)?),
+        "cut" | "loopcut" => Command::LoopCut(count(1, 64)?),
+        "loop" | "loops" => Command::Loop,
+        "grow" | "more" => Command::Grow(true),
+        "shrink" | "less" => Command::Grow(false),
+        "shell" | "solidify" | "hollow" | "walls" => {
+            let n = one("the wall thickness in mm, e.g. shell 1.6")?;
+            if n == 0.0 {
+                return Err("The walls need some thickness".into());
+            }
+            Command::Shell(n)
+        }
+        "at" | "place" | "put" => {
+            if let Ok((axis, n)) = axis_and_number("at z 0") {
+                let mut at = [None; 3];
+                at[axis.index()] = Some(n);
+                Command::At(at)
+            } else {
+                match numbers()?.as_slice() {
+                    [x, y, z] => Command::At([Some(*x), Some(*y), Some(*z)]),
+                    _ => return Err("at needs x y z, or an axis: at 10 0 0, at z 0".into()),
+                }
+            }
+        }
         "knife" | "connect" | "k" => Command::Knife,
         "merge" => Command::Merge,
         "weld" => match numbers()?.as_slice() {
@@ -560,6 +606,13 @@ mod tests {
             })
         );
         assert!(parse("array 1 x 12").is_err());
+        assert_eq!(parse("shell 1.6"), Ok(Command::Shell(1.6)));
+        assert_eq!(parse("at z 0"), Ok(Command::At([None, None, Some(0.0)])));
+        assert_eq!(
+            parse("at 1 2 3"),
+            Ok(Command::At([Some(1.0), Some(2.0), Some(3.0)]))
+        );
+        assert_eq!(parse("loop"), Ok(Command::Loop));
         assert!(parse("array 5 x 12 scale").is_err());
     }
 

@@ -35,6 +35,12 @@ pub struct EditState {
     pub drawn: Option<Drawn>,
 }
 
+/// A loop picked with a double-click.
+pub enum Picked {
+    Edges(BTreeSet<crate::poly::Edge>),
+    Faces(BTreeSet<usize>),
+}
+
 pub struct Inset {
     pub typed: String,
     pub start: Option<Vec2>,
@@ -228,6 +234,8 @@ impl App {
                 | Command::Merge
                 | Command::Bridge
                 | Command::Relax(_)
+                | Command::Loop
+                | Command::Grow(_)
         );
         if needs_edit && self.edit.is_none() {
             self.warn("That's for edit mode: Tab, then select points, edges or faces");
@@ -347,6 +355,57 @@ impl App {
                     &format!("Mirrored across {axis:?}"),
                     edit::mirror_points(&poly, &sel, axis.index()),
                 );
+            }
+            (Command::Shell(t), poly, sel) => {
+                let t = *t;
+                let what = format!("Walls {t} mm thick");
+                match (poly, sel) {
+                    (Some(poly), Some(sel)) => {
+                        // Selected faces become the opening.
+                        let base = if sel.face_set(&poly).is_empty() {
+                            Ok((*poly).clone())
+                        } else {
+                            edit::delete(
+                                &poly,
+                                &Selection {
+                                    mode: Elem::Face,
+                                    faces: sel.face_set(&poly),
+                                    ..Selection::new(Elem::Face)
+                                },
+                            )
+                            .map(|r| r.0)
+                        };
+                        let result = base.and_then(|p| edit::shell(&p, t));
+                        let mode = self.edit_mode;
+                        self.edit_done(&what, result.map(|p| (p, Selection::new(mode))));
+                    }
+                    _ => self.on_whole_result(&what, |p| edit::shell(p, t)),
+                }
+            }
+            (Command::At(at), Some(poly), Some(sel)) => {
+                let mut result: Done = Ok(((*poly).clone(), sel.clone()));
+                for (axis, v) in at.iter().enumerate() {
+                    if let Some(v) = v {
+                        result = result.and_then(|(p, s)| edit::set_coordinate(&p, &s, axis, *v));
+                    }
+                }
+                self.edit_done("Placed", result);
+            }
+            (Command::Loop, Some(poly), Some(sel)) => {
+                let next = loops(&poly, &sel);
+                if next.is_empty() {
+                    self.warn("Select an edge (or two faces side by side) to select its loop");
+                } else if let Some(e) = &mut self.edit {
+                    e.sel = next;
+                    let n = e.sel.count();
+                    self.say(format!("Loop: {n} selected"));
+                }
+            }
+            (Command::Grow(more), Some(poly), Some(sel)) => {
+                let next = edit::grow(&poly, &sel, *more);
+                if let Some(e) = &mut self.edit {
+                    e.sel = next;
+                }
             }
             (Command::Symmetry(axis), ..) => {
                 let axis = *axis;
@@ -685,6 +744,8 @@ impl App {
             }
         }
         let plain = [
+            (Key::CloseBracket, Command::Grow(true)),
+            (Key::OpenBracket, Command::Grow(false)),
             (Key::A, Command::SelectAll),
             (Key::L, Command::LoopCut(1)),
             (Key::K, Command::Knife),
@@ -748,6 +809,47 @@ impl App {
             (Elem::Point, false) => "W E R move  ·  Shift+M merge  ·  K knife (two points)  ·  Shift+F fill / make face  ·  X delete  ·  Tab done".into(),
         })
     }
+}
+
+/// Whole loops through the selection: edge loops through selected edges;
+/// with faces, the ring through two that sit side by side.
+pub fn loops(poly: &PolyMesh, sel: &Selection) -> Selection {
+    let mut next = Selection::new(sel.mode);
+    match sel.mode {
+        Elem::Face => {
+            let faces: Vec<usize> = sel.faces.iter().copied().collect();
+            for (i, &f) in faces.iter().enumerate() {
+                for &g in &faces[i + 1..] {
+                    if let Some(across) = across_shared(poly, f, g) {
+                        next.faces.extend(edit::face_loop(poly, across));
+                    }
+                }
+            }
+        }
+        _ => {
+            for e in sel.edge_set(poly) {
+                next.edges.extend(edit::edge_loop(poly, e));
+            }
+            let mode = sel.mode;
+            next.mode = Elem::Edge;
+            next.set_mode(mode, poly);
+        }
+    }
+    next
+}
+
+/// For two four-sided faces sharing an edge: an edge of the first that
+/// crosses the shared one, so the ring runs through both.
+fn across_shared(poly: &PolyMesh, f: usize, g: usize) -> Option<crate::poly::Edge> {
+    let (a, b) = (&poly.faces[f], &poly.faces[g]);
+    if a.len() != 4 {
+        return None;
+    }
+    let k = (0..4).find(|&k| {
+        let e = crate::poly::edge(a[k], a[(k + 1) % 4]);
+        PolyMesh::face_edges(b).any(|(x, y)| crate::poly::edge(x, y) == e)
+    })?;
+    Some(crate::poly::edge(a[(k + 1) % 4], a[(k + 2) % 4]))
 }
 
 /// Moves points; with symmetry, points on the mirror stay on it.

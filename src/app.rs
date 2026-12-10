@@ -60,6 +60,8 @@ pub struct App {
     show_add: bool,
     /// The array settings in the side panel.
     array: (u32, Axis, f32, f32, f32),
+    /// A position in the side panel is being dragged or typed in.
+    nudging: bool,
     /// The last finished measurement: two points.
     pub measurement: Option<(Vec3, Vec3)>,
     pub scroll_mode: ScrollMode,
@@ -121,6 +123,7 @@ impl App {
             snap: false,
             show_add: false,
             array: (5, Axis::X, 20.0, 1.0, 0.0),
+            nudging: false,
             measurement: None,
             scroll_mode: ScrollMode::Auto,
             renderer,
@@ -629,7 +632,28 @@ impl App {
             | Command::Smooth(_)
             | Command::Relax(_)
             | Command::Flip
-            | Command::Symmetry(_) => {}
+            | Command::Symmetry(_)
+            | Command::Shell(_)
+            | Command::Loop
+            | Command::Grow(_) => {}
+            Command::At(at) => {
+                // The object's middle goes there; for Z, its bottom.
+                let done = self.change_selected("place", |o| {
+                    if let Some((lo, hi)) = o.mesh.bounds() {
+                        let from = Vec3::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z);
+                        let mut d = Vec3::ZERO;
+                        for i in 0..3 {
+                            if let Some(v) = at[i] {
+                                d[i] = v - from[i];
+                            }
+                        }
+                        o.transform(Mat4::from_translation(d));
+                    }
+                });
+                if done {
+                    self.say(format!("Placed. {}", self.selected_report()));
+                }
+            }
             Command::Duplicate => {
                 if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
                     self.scene.selected = Some(0);
@@ -1234,7 +1258,12 @@ impl App {
                 .color(Color32::from_rgb(255, 170, 80)),
             );
             if let Some(c) = crate::edit_mode::centre_of(poly, &e.sel.point_set(poly)) {
-                ui.label(format!("Middle {} mm", dims_signed(c)));
+                ui.horizontal(|ui| {
+                    ui.label("Middle")
+                        .on_hover_text("Drag or type to move the selection (or: at x 5)");
+                    let (moved, active) = position_row(ui, c);
+                    self.nudge(moved, active);
+                });
             }
             ui.label(
                 RichText::new(format!(
@@ -1251,9 +1280,15 @@ impl App {
             ui.label("Size");
             ui.label(format!("{} mm", dims(size)));
             ui.end_row();
-            if let Some((lo, _)) = o.mesh.bounds() {
-                ui.label("From");
-                ui.label(format!("{} mm", dims_signed(lo)));
+            if let Some((lo, hi)) = o.mesh.bounds() {
+                ui.label("At").on_hover_text(
+                    "Its middle (and bottom, for Z). Drag or type to move it (or: at x 5)",
+                );
+                let at = Vec3::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z);
+                ui.horizontal(|ui| {
+                    let (moved, active) = position_row(ui, at);
+                    self.nudge(moved, active);
+                });
                 ui.end_row();
             }
             ui.label("Triangles");
@@ -1602,6 +1637,29 @@ impl App {
         }
     }
 
+    /// Moves the selection (edit mode) or the object by `d`, from the side
+    /// panel. One undo step per drag or typed number (`active`: a box is
+    /// still being dragged or typed in).
+    fn nudge(&mut self, moved: Option<Vec3>, active: bool) {
+        let Some(d) = moved else {
+            self.nudging &= active;
+            return;
+        };
+        if !self.nudging {
+            self.scene.checkpoint();
+        }
+        self.nudging = active;
+        let m = Mat4::from_translation(d);
+        if let (Some(poly), Some(e)) = (self.edit_poly(), &self.edit) {
+            let sym = self.scene.objects[e.object].symmetry;
+            let out = crate::edit_mode::moved(&poly, &e.sel.point_set(&poly), m, sym.as_ref());
+            let i = e.object;
+            self.scene.objects[i].set_poly(out);
+        } else if let Some(o) = self.scene.selected_mut() {
+            o.transform(m);
+        }
+    }
+
     /// Duplicate, mirror, symmetry and arrays, for the selected object.
     fn copies_panel(&mut self, ui: &mut egui::Ui, o: &crate::scene::Object) {
         let ctx = ui.ctx().clone();
@@ -1751,6 +1809,21 @@ impl App {
                 "Duplicate",
                 "Copy the faces and move them (Shift+D)",
                 Command::Duplicate,
+            ),
+            (
+                "Walls",
+                "Hollow it into 2 mm walls; selected faces become the opening (or type: shell 1.6)",
+                Command::Shell(2.0),
+            ),
+            (
+                "Loop",
+                "Select the whole loop (double-click or Alt+click one)",
+                Command::Loop,
+            ),
+            (
+                "Grow",
+                "Grow the selection by one step (])",
+                Command::Grow(true),
             ),
             ("Smooth", "Round it off (Shift+S)", Command::Smooth(1)),
             ("Delete", "Delete the selection (X)", Command::Delete),
@@ -2026,9 +2099,12 @@ fn dims_signed(v: Vec3) -> String {
 }
 
 /// Edit mode's tools, for the menu.
-fn edit_tools() -> [(&'static str, Command); 9] {
+fn edit_tools() -> [(&'static str, Command); 12] {
     [
         ("Select all / none   A", Command::SelectAll),
+        ("Select loop   Alt+click", Command::Loop),
+        ("Grow selection   ]", Command::Grow(true)),
+        ("Shrink selection   [", Command::Grow(false)),
         ("Extrude   Shift+E", Command::Extrude(None)),
         ("Inset   Shift+I", Command::Inset(None)),
         ("Loop cut   L", Command::LoopCut(1)),
@@ -2041,12 +2117,36 @@ fn edit_tools() -> [(&'static str, Command); 9] {
 }
 
 /// Tools for the whole object (or, in edit mode, also the selection).
-fn whole_tools() -> [(&'static str, Command); 5] {
+fn whole_tools() -> [(&'static str, Command); 6] {
     [
+        ("Hollow into 2 mm walls (shell)", Command::Shell(2.0)),
         ("Fill holes / make face   Shift+F", Command::Fill),
         ("Smooth (round off)   Shift+S", Command::Smooth(1)),
         ("Subdivide (same shape)", Command::Subdivide(1)),
         ("Weld close points", Command::Weld(0.01)),
         ("Flip inside out", Command::Flip),
     ]
+}
+
+/// X, Y and Z boxes to drag or type in. Gives how far it moved, and
+/// whether one is still being dragged or typed in.
+fn position_row(ui: &mut egui::Ui, at: Vec3) -> (Option<Vec3>, bool) {
+    let mut out = None;
+    let mut active = false;
+    for i in 0..3 {
+        let mut v = at[i];
+        let r = ui.add(
+            egui::DragValue::new(&mut v)
+                .speed(0.1)
+                .fixed_decimals(2)
+                .prefix(["x ", "y ", "z "][i]),
+        );
+        active |= r.dragged() || r.has_focus();
+        if r.changed() && v != at[i] {
+            let mut d = Vec3::ZERO;
+            d[i] = v - at[i];
+            out = Some(d);
+        }
+    }
+    (out, active)
 }
