@@ -11,8 +11,7 @@ longer the plan. The big picture is in [VISION.md](VISION.md).
    Blender's Y-up OBJ turned Z up. Works natively and in the browser.
 2. [x] **Look around** (v0.1). Trackpad: two fingers orbit, Shift pans,
    pinch zooms. Mouse: wheel zooms, drag orbits. Keys: arrows, 1 3 7 9 0
-   views, 5 flat view, F frame. The printer's bed and build space with a
-   10 mm grid.
+   views, 5 flat view, F frame. A 10 mm grid on the floor.
 3. [x] **Measure and fix scale** (v0.1). Click two points (corners snap);
    `fix 31.5` scales a model so the measurement matches a caliper; quick
    inches / cm / metres buttons.
@@ -20,22 +19,30 @@ longer the plan. The big picture is in [VISION.md](VISION.md).
    that's never exported.
 5. [x] **Command line** (v0.1). `size x 65`, `move z 5`, `rotate x 90`,
    `drop`, `export 3mf` and more; Space to type, Up for history.
-6. [ ] **Save and reopen a scene.** A project file, and the browser
-   keeping the last scene between visits.
-7. [ ] **Settings that stick:** printer, bed size, scroll mode.
 
-## Phase 2: basic modeling (goal: the Air65 II keychain case)
+## Phase 2: shapes and shaping (goal: the Air65 II keychain case)
 
-- [ ] Boxes, rounded boxes, cylinders with exact sizes.
-- [ ] Booleans: hollow out, cut openings, join (with a proven library).
-- [ ] Move, turn and scale by dragging, with typed numbers during a drag.
-- [ ] Printer profile with a clearance value.
+Polygon modeling like Maya or Blender, with typed numbers everywhere for
+precision.
 
-## Phase 3: real CAD
+1. [x] **Canvas, shapes, move / rotate / scale** (v0.2). A canvas you
+   size yourself instead of a printer; box, cylinder, sphere, cone, plane
+   and torus with exact sizes (Shift+A or `box 40 20 5`); W / E / R to
+   move, rotate and scale with the pointer, X / Y / Z axis locks, typed
+   amounts and Ctrl snapping.
+2. [ ] **Edit mode.** Select vertices, edges or faces (click, box select);
+   move them with W / E / R; extrude; loop cut and knife; merge vertices
+   and bridge edges; fill holes and make faces; bevel edges and corners;
+   subdivide and smooth.
+3. [ ] **Booleans:** join, cut and hollow solid shapes.
+4. [ ] Save and reopen a scene; the browser keeps the last one.
+5. [ ] Settings that stick: canvas size, scroll mode.
 
-- [ ] Sketch and extrude.
-- [ ] Editable history: change any step, the model rebuilds.
-- [ ] Gap and wall check for print-in-place parts.
+## Phase 3: built for printing
+
+- [ ] Clearance setting, and a gap and wall check for print-in-place parts.
+- [ ] Overhang check: faces steeper than about 45° shown, so supports
+  can be avoided.
 - [ ] Ready-made hinge, keyring loop, snap-fit.
 
 ## Phase 4: sculpting

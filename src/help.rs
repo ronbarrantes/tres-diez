@@ -45,14 +45,37 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Shapes",
+        &[
+            (
+                "Shift+A",
+                "add a shape: box, cylinder, sphere, cone, plane, torus",
+            ),
+            ("1 - 6", "in the Add window: pick one"),
+        ],
+    ),
+    (
+        "Move, rotate, scale",
+        &[
+            ("W / E / R", "move / rotate / scale the selected object"),
+            ("Pointer", "it follows; moves slide along the floor"),
+            ("X / Y / Z", "lock to an axis (again to free it)"),
+            ("12.5", "type an exact amount: mm, degrees or a factor"),
+            ("Ctrl", "hold to snap: 1 mm, 15°, 0.1"),
+            ("Enter or click", "apply"),
+            ("Esc or right-click", "cancel"),
+        ],
+    ),
+    (
         "Objects",
         &[
             ("Tab / Shift+Tab", "select the next / previous object"),
+            ("Q", "back to selecting"),
             ("Esc", "deselect, or stop measuring"),
             ("M", "measure: click two points"),
-            ("R", "make it a reference, or a part again"),
+            ("Shift+R", "make it a reference, or a part again"),
             ("H", "hide or show"),
-            ("B", "put it on the bed"),
+            ("B", "put it on the floor, in the middle"),
             ("Delete", "remove"),
             ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
         ],
@@ -70,7 +93,8 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
 
 pub const ABOUT: &str = "\
 Sizes are in millimetres, Z is up, like on a 3D printer. The box is the \
-printer's build space.
+canvas: set it to your printer's build size (canvas 100 120 100, or the \
+Canvas menu at the top right) to see what fits.
 
 A reference is a model you build around, like a drone to make a case \
 for. It shows see-through, can be measured, and is never exported.

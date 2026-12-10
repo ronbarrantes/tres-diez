@@ -36,20 +36,26 @@ the part that's needed for printing, and keeps it simple.
 
 ### Precise modeling (first)
 
-- Models are a **recipe** of steps: a box 40 × 20 × 5, a 3 mm hole here,
-  a 2D sketch extruded 10 mm. Any step can be changed later, and the
-  model rebuilds.
-- The recipe is turned into a mesh (triangles) with a proven boolean
-  library, not a custom CAD kernel. Printers and Blender both take meshes.
-- Snapping, measuring, and typed numbers for every size and move.
+- **Polygon modeling, like Maya or Blender:** start from shapes (box,
+  cylinder, sphere...) and shape the mesh directly: select vertices,
+  edges or faces, extrude, cut, merge, bevel, smooth.
+- **CAD precision from typed numbers:** every shape, move, turn, extrude
+  and bevel takes an exact amount in mm or degrees, plus snapping and
+  measuring.
+- (Decided v0.2: this instead of a CAD-style editable "recipe" of steps.
+  Changing an early step means editing the mesh, not re-running history.)
+- Booleans (join, cut, hollow) with a proven library, later.
 
 ### Built for printing
 
-- **Printer profile:** bed size, nozzle, and a **clearance** value (e.g.
-  0.3 mm), dialed in once with a test print. Fits use it automatically.
+- **Canvas:** the space you work in, sized to your printer's build size
+  if you like. No printer is built in.
+- **Clearance** value (e.g. 0.3 mm), dialed in once with a test print.
+  Fits use it automatically.
 - **Gap and wall check:** highlights gaps too small to stay separate
   (print-in-place parts would fuse) and walls too thin to print.
-- **The bed in view**, so it's always clear whether a part fits.
+- **Overhang check:** shows faces steep enough to need supports, so a
+  design can avoid them (the slicer still makes the supports).
 - **Ready-made parts** (later): hinge, snap-fit, keyring loop, screw boss,
   with clearance built in.
 

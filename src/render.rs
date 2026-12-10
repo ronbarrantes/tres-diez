@@ -18,6 +18,8 @@ pub struct Item {
     pub mesh: Arc<Mesh>,
     /// RGBA, 0..1. Alpha below 1 draws it see-through.
     pub color: [f32; 4],
+    /// Where it's drawn: identity, or a move in progress.
+    pub model: Mat4,
 }
 
 /// A straight line, for the grid, the bed and measurements.
@@ -53,6 +55,8 @@ pub struct Renderer {
     u_color: Option<glow::UniformLocation>,
     u_lit: Option<glow::UniformLocation>,
     meshes: HashMap<u64, GpuMesh>,
+    view: Mat4,
+    projection: Mat4,
     line_vao: glow::VertexArray,
     line_vbo: glow::Buffer,
 }
@@ -145,6 +149,8 @@ impl Renderer {
                 u_lit: gl.get_uniform_location(program, "u_lit"),
                 program,
                 meshes: HashMap::new(),
+                view: Mat4::IDENTITY,
+                projection: Mat4::IDENTITY,
                 line_vao,
                 line_vbo,
             })
@@ -211,6 +217,8 @@ impl Renderer {
         }
 
         let mvp = frame.projection * frame.view;
+        self.view = frame.view;
+        self.projection = frame.projection;
         unsafe {
             let [r, g, b] = frame.background;
             gl.clear_color(r, g, b, 1.0);
@@ -262,7 +270,11 @@ impl Renderer {
         let Some(m) = self.meshes.get(&item.id) else {
             return;
         };
+        let view = self.view * item.model;
+        let mvp = self.projection * view;
         unsafe {
+            gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, &mvp.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(self.u_view.as_ref(), false, &view.to_cols_array());
             gl.uniform_4_f32_slice(self.u_color.as_ref(), &item.color);
             gl.bind_vertex_array(Some(m.vao));
             gl.draw_elements(glow::TRIANGLES, m.count, glow::UNSIGNED_INT, 0);
@@ -283,7 +295,9 @@ impl Renderer {
             by_color[slot].1.extend(l.a.to_array());
             by_color[slot].1.extend(l.b.to_array());
         }
+        let mvp = self.projection * self.view;
         unsafe {
+            gl.uniform_matrix_4_f32_slice(self.u_mvp.as_ref(), false, &mvp.to_cols_array());
             gl.bind_vertex_array(Some(self.line_vao));
             gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.line_vbo));
             for (color, points) in by_color {

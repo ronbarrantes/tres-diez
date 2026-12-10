@@ -3,6 +3,7 @@
 
 use crate::camera::View;
 use crate::formats::Format;
+use crate::shapes::Shape;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Axis {
@@ -42,14 +43,16 @@ pub enum Command {
     Fix(f32),
     Move([f32; 3]),
     Rotate(Axis, f32),
-    /// Put it on the bed: centred, resting on it.
+    /// Put it on the canvas floor, in the middle.
     Drop,
+    /// Add a starting shape.
+    Add(Shape),
     Reference,
     Hide,
     Delete,
     Select(String),
     Rename(String),
-    Bed([f32; 3]),
+    Canvas([f32; 3]),
     Undo,
     Redo,
     Help,
@@ -57,10 +60,22 @@ pub enum Command {
 
 /// What each command does, for the help and for typos.
 pub const LIST: &[(&str, &str)] = &[
+    (
+        "box 40 20 5",
+        "add a box: width depth height (Shift+A for all shapes)",
+    ),
+    ("cylinder 10 20", "add a cylinder: diameter height [sides]"),
+    ("sphere 20", "add a sphere: diameter [sides]"),
+    ("cone 20 30", "add a cone: diameter height [sides]"),
+    ("plane 40 40", "add a flat face: width depth"),
+    (
+        "torus 30 8",
+        "add a ring: outer diameter, tube diameter [sides]",
+    ),
     ("open", "open STL, 3MF or OBJ files (Ctrl+O)"),
     (
         "export [stl|3mf|obj]",
-        "save the parts for a printer or another program (Ctrl+E)",
+        "save for a slicer or another program (Ctrl+E)",
     ),
     (
         "view front|back|left|right|top|bottom|home",
@@ -83,13 +98,16 @@ pub const LIST: &[(&str, &str)] = &[
     ("fix 31.5", "scale it so the last measurement is 31.5 mm"),
     ("move 10 0 0", "move it by x y z mm (or: move z 5)"),
     ("rotate x 90", "turn it around an axis, in degrees"),
-    ("drop", "put it on the bed, centred (B)"),
-    ("ref", "make it a reference, or a part again (R)"),
+    ("drop", "put it on the floor, in the middle (B)"),
+    ("ref", "make it a reference, or a part again (Shift+R)"),
     ("hide", "hide or show it (H)"),
     ("delete", "remove it (Delete)"),
     ("select drone", "select an object by name or number"),
     ("rename case", "rename the selected object"),
-    ("bed 100 120 100", "set the printer's build size in mm"),
+    (
+        "canvas 100 120 100",
+        "set the canvas size in mm, e.g. your printer's",
+    ),
     ("undo / redo", "Ctrl+Z / Ctrl+Shift+Z"),
     ("help", "show keys and commands (F1)"),
 ];
@@ -194,11 +212,20 @@ pub fn parse(line: &str) -> Result<Command, String> {
             let (axis, n) = axis_and_number("rotate x 90")?;
             Command::Rotate(axis, n)
         }
-        "drop" | "bed" if rest.is_empty() => Command::Drop,
-        "bed" => match numbers()?.as_slice() {
-            [x, y, z] => Command::Bed([positive(*x)?, positive(*y)?, positive(*z)?]),
-            _ => return Err("bed needs width depth height, e.g. bed 100 120 100".into()),
+        "drop" | "floor" => Command::Drop,
+        "canvas" | "bed" => match numbers()?.as_slice() {
+            [x, y, z] => Command::Canvas([positive(*x)?, positive(*y)?, positive(*z)?]),
+            [x] => Command::Canvas([positive(*x)?; 3]),
+            _ => return Err("canvas needs width depth height, e.g. canvas 100 120 100".into()),
         },
+        "add" => {
+            let Some((_, shape_line)) = lower.trim().split_once(char::is_whitespace) else {
+                return Err("add what? box, cylinder, sphere, cone, plane or torus".into());
+            };
+            return parse(shape_line);
+        }
+        "box" | "cube" | "cuboid" | "cylinder" | "cyl" | "tube" | "sphere" | "ball" | "cone"
+        | "plane" | "torus" | "ring" | "donut" => Command::Add(shape(verb, &numbers()?)?),
         "ref" | "reference" => Command::Reference,
         "hide" | "show" => Command::Hide,
         "delete" | "del" | "remove" | "rm" => Command::Delete,
@@ -223,6 +250,55 @@ pub fn parse(line: &str) -> Result<Command, String> {
     })
 }
 
+/// A starting shape from its name and numbers; missing numbers take the
+/// default size.
+fn shape(word: &str, n: &[f32]) -> Result<Shape, String> {
+    let default = match word {
+        "box" | "cube" | "cuboid" => Shape::DEFAULTS[0],
+        "cylinder" | "cyl" | "tube" => Shape::DEFAULTS[1],
+        "sphere" | "ball" => Shape::DEFAULTS[2],
+        "cone" => Shape::DEFAULTS[3],
+        "plane" => Shape::DEFAULTS[4],
+        _ => Shape::DEFAULTS[5],
+    };
+    let usage = || format!("Try: {}", default.usage());
+    if n.iter().any(|&v| v <= 0.0) {
+        return Err(format!("Sizes need to be more than 0. {}", usage()));
+    }
+    let sides = |v: Option<&f32>, d: u32| -> Result<u32, String> {
+        match v {
+            None => Ok(d),
+            Some(&v) if v.fract() == 0.0 && (3.0..=512.0).contains(&v) => Ok(v as u32),
+            Some(_) => Err("Sides is a whole number from 3 to 512".into()),
+        }
+    };
+    let at = |i: usize, d: f32| n.get(i).copied().unwrap_or(d);
+    Ok(match default {
+        Shape::Box(d) => match n.len() {
+            // One number makes a cube.
+            1 => Shape::Box(glam::Vec3::splat(n[0])),
+            0 | 3 => Shape::Box(glam::Vec3::new(at(0, d.x), at(1, d.y), at(2, d.z))),
+            _ => return Err(usage()),
+        },
+        Shape::Cylinder(d, h, s) if n.len() <= 3 => {
+            Shape::Cylinder(at(0, d), at(1, h), sides(n.get(2), s)?)
+        }
+        Shape::Sphere(d, s) if n.len() <= 2 => Shape::Sphere(at(0, d), sides(n.get(1), s)?),
+        Shape::Cone(d, h, s) if n.len() <= 3 => {
+            Shape::Cone(at(0, d), at(1, h), sides(n.get(2), s)?)
+        }
+        Shape::Plane(w, d) if n.len() <= 2 => Shape::Plane(at(0, w), at(1, d)),
+        Shape::Torus(d, t, s) if n.len() <= 3 => {
+            let (d, t) = (at(0, d), at(1, t));
+            if t >= d {
+                return Err("The tube has to be thinner than the ring".into());
+            }
+            Shape::Torus(d, t, sides(n.get(2), s)?)
+        }
+        _ => return Err(usage()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,16 +317,36 @@ mod tests {
         );
         assert_eq!(parse("view top"), Ok(Command::View(View::Top)));
         assert_eq!(parse("top"), Ok(Command::View(View::Top)));
-        assert_eq!(parse("bed"), Ok(Command::Drop));
+        assert_eq!(parse("drop"), Ok(Command::Drop));
         assert_eq!(
             parse("bed 100 120 100"),
-            Ok(Command::Bed([100.0, 120.0, 100.0]))
+            Ok(Command::Canvas([100.0, 120.0, 100.0]))
         );
         assert_eq!(
             parse("rename My Case"),
             Ok(Command::Rename("My Case".into()))
         );
         assert_eq!(parse("fix 31.5"), Ok(Command::Fix(31.5)));
+        assert_eq!(
+            parse("box 40 20 5"),
+            Ok(Command::Add(Shape::Box(glam::Vec3::new(40.0, 20.0, 5.0))))
+        );
+        assert_eq!(
+            parse("cube 10"),
+            Ok(Command::Add(Shape::Box(glam::Vec3::splat(10.0))))
+        );
+        assert_eq!(
+            parse("add cylinder 10 20"),
+            Ok(Command::Add(Shape::Cylinder(10.0, 20.0, 48)))
+        );
+        assert_eq!(
+            parse("sphere 12 64"),
+            Ok(Command::Add(Shape::Sphere(12.0, 64)))
+        );
+        assert_eq!(parse("cone"), Ok(Command::Add(Shape::DEFAULTS[3])));
+        assert!(parse("sphere 12 3.5").is_err());
+        assert!(parse("torus 10 20").is_err());
+        assert!(parse("box 1 2").is_err());
     }
 
     #[test]

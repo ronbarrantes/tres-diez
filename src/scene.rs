@@ -7,6 +7,7 @@ use glam::{Mat4, Vec3};
 
 use crate::formats::Part;
 use crate::mesh::Mesh;
+use crate::poly::PolyMesh;
 
 /// Every mesh gets its own number, so the 3D view knows when one changed.
 fn next_mesh_id() -> u64 {
@@ -17,6 +18,9 @@ fn next_mesh_id() -> u64 {
 #[derive(Clone)]
 pub struct Object {
     pub name: String,
+    /// The editable shape: faces with any number of sides.
+    pub poly: Arc<PolyMesh>,
+    /// The same shape in triangles, for drawing, picking and exporting.
     pub mesh: Arc<Mesh>,
     pub mesh_id: u64,
     /// A reference shows see-through, is never exported, and is there to
@@ -28,10 +32,12 @@ pub struct Object {
 }
 
 impl Object {
-    pub fn new(name: String, mesh: Mesh) -> Object {
+    pub fn new(name: String, poly: PolyMesh) -> Object {
+        let mesh = poly.triangulate();
         Object {
             name,
             open_edges: mesh.open_edges(),
+            poly: Arc::new(poly),
             mesh: Arc::new(mesh),
             mesh_id: next_mesh_id(),
             reference: false,
@@ -39,18 +45,20 @@ impl Object {
         }
     }
 
-    pub fn set_mesh(&mut self, mesh: Mesh) {
+    pub fn set_poly(&mut self, poly: PolyMesh) {
+        let mesh = poly.triangulate();
         self.open_edges = mesh.open_edges();
+        self.poly = Arc::new(poly);
         self.mesh = Arc::new(mesh);
         self.mesh_id = next_mesh_id();
     }
 
     pub fn transform(&mut self, m: Mat4) {
-        let mut mesh = (*self.mesh).clone();
-        mesh.transform(m);
+        let mut poly = (*self.poly).clone();
+        poly.transform(m);
         // Moving and turning don't change which edges are open.
         let open = self.open_edges;
-        self.set_mesh(mesh);
+        self.set_poly(poly);
         self.open_edges = open;
     }
 }
@@ -108,9 +116,18 @@ impl Scene {
         self.checkpoint();
         for p in parts {
             let name = self.unique_name(&p.name);
-            self.objects.push(Object::new(name, p.mesh));
+            self.objects
+                .push(Object::new(name, PolyMesh::from_mesh(&p.mesh)));
         }
         self.selected = self.objects.len().checked_sub(1);
+    }
+
+    /// Adds one new object (e.g. a starting shape) and selects it.
+    pub fn add(&mut self, name: &str, poly: PolyMesh) {
+        self.checkpoint();
+        let name = self.unique_name(name);
+        self.objects.push(Object::new(name, poly));
+        self.selected = Some(self.objects.len() - 1);
     }
 
     fn unique_name(&self, name: &str) -> String {

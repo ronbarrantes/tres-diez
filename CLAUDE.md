@@ -26,8 +26,15 @@ Ron reads in short bursts: keep replies short and plain.
 - Units are millimetres, Z is up, everywhere inside the app. Each file
   format converts on the way in and out (`src/formats/`: STL, OBJ with Y
   up like Blender, 3MF with its units).
-- `src/mesh.rs`: the triangle mesh (welding, bounds, watertight check,
-  volume, ray hits). `src/scene.rs`: objects, selection, undo.
+- `src/poly.rs`: the editable model, faces with any number of sides
+  (polygon modeling like Maya / Blender); it's triangulated into
+  `src/mesh.rs`, the triangle mesh for drawing, picking and export
+  (welding, bounds, watertight check, volume, ray hits).
+  `src/shapes.rs`: starting shapes. `src/scene.rs`: objects (each keeps
+  both), selection, undo.
+- `src/transform.rs`: move / rotate / scale (W E R) with the pointer, axis
+  locks and typed numbers; the 3D view draws it live with a model matrix
+  and it's baked into the mesh when applied.
 - `src/camera.rs`: the orbit camera and its matrices.
   `src/render.rs`: the OpenGL drawing (flat shading from screen-space
   derivatives, lines for the grid and measurements).

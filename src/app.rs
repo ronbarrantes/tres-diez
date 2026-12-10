@@ -12,6 +12,8 @@ use crate::commands::{self, Axis, Command};
 use crate::formats::{self, Format};
 use crate::render::Renderer;
 use crate::scene::Scene;
+use crate::shapes::Shape;
+use crate::transform::{Kind, Transform};
 use crate::viewport::{self, Tool};
 
 /// How a two-finger scroll or a mouse wheel moves the view.
@@ -23,17 +25,17 @@ pub enum ScrollMode {
     Mouse,
 }
 
-pub struct Printer {
-    pub name: String,
-    /// Build space in mm: width (X), depth (Y), height (Z).
-    pub bed: Vec3,
+/// The space you work in: a box on the floor, centred on the middle.
+/// Set it to your printer's build size to see what fits.
+pub struct Canvas {
+    /// Width (X), depth (Y), height (Z), in mm.
+    pub size: Vec3,
 }
 
-impl Default for Printer {
+impl Default for Canvas {
     fn default() -> Self {
-        Printer {
-            name: "Tina2 Plus".into(),
-            bed: Vec3::new(100.0, 120.0, 100.0),
+        Canvas {
+            size: Vec3::splat(100.0),
         }
     }
 }
@@ -41,8 +43,14 @@ impl Default for Printer {
 pub struct App {
     pub scene: Scene,
     pub camera: Camera,
-    pub printer: Printer,
+    pub canvas: Canvas,
     pub tool: Tool,
+    /// A move, turn or scale in progress, and what it would do now.
+    pub transform: Option<Transform>,
+    pub preview: (Mat4, String),
+    /// Ctrl held during a transform: whole numbers.
+    pub snap: bool,
+    show_add: bool,
     /// The last finished measurement: two points.
     pub measurement: Option<(Vec3, Vec3)>,
     pub scroll_mode: ScrollMode,
@@ -84,8 +92,12 @@ impl App {
         let mut app = App {
             scene: Scene::default(),
             camera: Camera::default(),
-            printer: Printer::default(),
+            canvas: Canvas::default(),
             tool: Tool::Select,
+            transform: None,
+            preview: (Mat4::IDENTITY, String::new()),
+            snap: false,
+            show_add: false,
             measurement: None,
             scroll_mode: ScrollMode::Auto,
             renderer,
@@ -102,7 +114,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             picked: std::sync::mpsc::channel(),
         };
-        // Start with the whole printer bed in view.
+        // Start with the whole canvas in view.
         app.frame();
         app
     }
@@ -268,6 +280,17 @@ impl App {
     pub fn run(&mut self, ctx: &egui::Context, command: Command) {
         match command {
             Command::Open => self.open_dialog(ctx),
+            Command::Add(shape) => {
+                self.transform = None;
+                self.scene.add(shape.name(), shape.build());
+                self.say(format!(
+                    "Added {}: {} mm. W move, E rotate, R scale",
+                    shape.name(),
+                    self.scene
+                        .selected()
+                        .map_or(String::new(), |o| dims(o.mesh.size()))
+                ));
+            }
             Command::Export(None) => self.export_open = true,
             Command::Export(Some(f)) => self.export(f),
             Command::View(v) => {
@@ -351,14 +374,14 @@ impl App {
                 }) {
                     let fits = self.scene.selected().is_some_and(|o| {
                         let s = o.mesh.size();
-                        s.x <= self.printer.bed.x
-                            && s.y <= self.printer.bed.y
-                            && s.z <= self.printer.bed.z
+                        s.x <= self.canvas.size.x
+                            && s.y <= self.canvas.size.y
+                            && s.z <= self.canvas.size.z
                     });
                     if fits {
-                        self.say("On the bed");
+                        self.say("On the floor, in the middle");
                     } else {
-                        self.warn("On the bed, but it's bigger than the printer's build space");
+                        self.warn("On the floor, but it's bigger than the canvas");
                     }
                 }
             }
@@ -408,10 +431,9 @@ impl App {
             Command::Rename(name) => {
                 self.change_selected("rename", |o| o.name = name);
             }
-            Command::Bed([x, y, z]) => {
-                self.printer.bed = Vec3::new(x, y, z);
-                self.printer.name = "Custom".into();
-                self.say(format!("Build space: {} mm", dims(self.printer.bed)));
+            Command::Canvas([x, y, z]) => {
+                self.canvas.size = Vec3::new(x, y, z);
+                self.say(format!("Canvas: {} mm", dims(self.canvas.size)));
             }
             Command::Undo => {
                 if self.scene.undo() {
@@ -437,8 +459,8 @@ impl App {
             None => self.scene.bounds(),
         };
         let (lo, hi) = target.unwrap_or((
-            -self.printer.bed * Vec3::new(0.5, 0.5, 0.0),
-            self.printer.bed * Vec3::new(0.5, 0.5, 1.0),
+            -self.canvas.size * Vec3::new(0.5, 0.5, 0.0),
+            self.canvas.size * Vec3::new(0.5, 0.5, 1.0),
         ));
         self.camera.frame(lo, hi);
     }
@@ -446,6 +468,91 @@ impl App {
     fn start_measure(&mut self) {
         self.tool = Tool::Measure { first: None };
         self.say("Measure: click the first point (corners snap)");
+    }
+
+    // ----- Move, rotate, scale -----
+
+    /// Starts moving, turning or scaling the selected object with the
+    /// pointer (W, E, R).
+    pub fn start_transform(&mut self, kind: Kind) {
+        if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
+            self.scene.selected = Some(0);
+        }
+        let Some(bounds) = self.scene.selected().and_then(|o| o.mesh.bounds()) else {
+            return self.warn(format!(
+                "Select an object to {} first (click it, or Tab)",
+                kind.label().to_lowercase()
+            ));
+        };
+        self.tool = Tool::Select;
+        self.transform = Some(Transform::new(kind, bounds));
+        self.preview = (Mat4::IDENTITY, String::new());
+    }
+
+    pub fn apply_transform(&mut self) {
+        let Some(t) = self.transform.take() else {
+            return;
+        };
+        let (m, text) = std::mem::replace(&mut self.preview, (Mat4::IDENTITY, String::new()));
+        if m == Mat4::IDENTITY {
+            return self.say(format!("{}: nothing changed", t.kind.label()));
+        }
+        self.scene.checkpoint();
+        if let Some(o) = self.scene.selected_mut() {
+            o.transform(m);
+        }
+        self.say(format!("{text}. {}", self.selected_report()));
+    }
+
+    pub fn cancel_transform(&mut self) {
+        if let Some(t) = self.transform.take() {
+            self.say(format!("{} cancelled", t.kind.label()));
+        }
+    }
+
+    /// While transforming: X / Y / Z pick an axis, numbers are typed,
+    /// Enter applies, Esc cancels.
+    fn transform_keys(&mut self, ctx: &egui::Context) {
+        self.snap = ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        let events = ctx.input(|i| i.events.clone());
+        let (mut apply, mut cancel) = (false, false);
+        let Some(t) = self.transform.as_mut() else {
+            return;
+        };
+        for event in events {
+            match event {
+                egui::Event::Text(text) => {
+                    for c in text.chars() {
+                        match c.to_ascii_lowercase() {
+                            'x' => t.toggle_axis(Axis::X),
+                            'y' => t.toggle_axis(Axis::Y),
+                            'z' => t.toggle_axis(Axis::Z),
+                            c => t.type_char(c),
+                        }
+                    }
+                }
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => match key {
+                    Key::Backspace => {
+                        t.typed.pop();
+                    }
+                    Key::Enter => apply = true,
+                    Key::Escape => cancel = true,
+                    // Pressing the tool's own key again also applies it.
+                    Key::W if t.kind == Kind::Move => apply = true,
+                    Key::E if t.kind == Kind::Rotate => apply = true,
+                    Key::R if t.kind == Kind::Scale => apply = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if apply {
+            self.apply_transform();
+        } else if cancel {
+            self.cancel_transform();
+        }
     }
 
     // ----- Keys -----
@@ -486,6 +593,32 @@ impl App {
                 self.export_open = false;
             }
             return;
+        }
+        if self.transform.is_some() {
+            return self.transform_keys(ctx);
+        }
+        if self.show_add {
+            return;
+        }
+        if pressed(Modifiers::SHIFT, Key::A) {
+            self.show_add = true;
+            return;
+        }
+        if pressed(Modifiers::SHIFT, Key::R) {
+            self.run(ctx, Command::Reference);
+        }
+        for (key, kind) in [
+            (Key::W, Kind::Move),
+            (Key::E, Kind::Rotate),
+            (Key::R, Kind::Scale),
+        ] {
+            if pressed(none, key) {
+                self.start_transform(kind);
+                return;
+            }
+        }
+        if pressed(none, Key::Q) {
+            self.tool = Tool::Select;
         }
 
         let step = 15f32.to_radians();
@@ -554,9 +687,6 @@ impl App {
         if pressed(none, Key::M) {
             self.run(ctx, Command::Measure);
         }
-        if pressed(none, Key::R) {
-            self.run(ctx, Command::Reference);
-        }
         if pressed(none, Key::H) {
             self.run(ctx, Command::Hide);
         }
@@ -598,6 +728,18 @@ impl App {
                 if ui.button("Export...   Ctrl+E").clicked() {
                     self.export_open = true;
                     ui.close();
+                }
+            });
+            ui.menu_button("Add", |ui| {
+                for shape in Shape::DEFAULTS {
+                    if ui
+                        .button(shape.name())
+                        .on_hover_text(format!("Or type: {}", shape.usage()))
+                        .clicked()
+                    {
+                        self.run(&ctx, Command::Add(shape));
+                        ui.close();
+                    }
                 }
             });
             ui.menu_button("View", |ui| {
@@ -643,6 +785,16 @@ impl App {
                 );
             });
             ui.menu_button("Tools", |ui| {
+                if ui.button("Select   Q").clicked() {
+                    self.tool = Tool::Select;
+                    ui.close();
+                }
+                for (kind, key) in [(Kind::Move, "W"), (Kind::Rotate, "E"), (Kind::Scale, "R")] {
+                    if ui.button(format!("{}   {key}", kind.label())).clicked() {
+                        self.start_transform(kind);
+                        ui.close();
+                    }
+                }
                 if ui.button("Measure   M").clicked() {
                     self.run(&ctx, Command::Measure);
                     ui.close();
@@ -656,14 +808,21 @@ impl App {
                 ui.label(format!("tres-diez {}", env!("CARGO_PKG_VERSION")));
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!(
-                        "{}  {} mm",
-                        self.printer.name,
-                        dims(self.printer.bed)
-                    ))
-                    .weak(),
-                );
+                let label = format!("Canvas  {} mm", dims_short(self.canvas.size));
+                ui.menu_button(label, |ui| {
+                    ui.label("Canvas size (mm). Set it to your printer's to see what fits.");
+                    ui.horizontal(|ui| {
+                        for (name, v) in [("W", 0), ("D", 1), ("H", 2)] {
+                            ui.label(name);
+                            ui.add(
+                                egui::DragValue::new(&mut self.canvas.size[v])
+                                    .range(10.0..=2000.0)
+                                    .speed(1.0),
+                            );
+                        }
+                    });
+                    ui.label(RichText::new("Or type: canvas 100 120 100").weak());
+                });
             });
         });
     }
@@ -738,20 +897,19 @@ impl App {
             }
             ui.end_row();
         });
-        let fits = size.x <= self.printer.bed.x
-            && size.y <= self.printer.bed.y
-            && size.z <= self.printer.bed.z;
+        let fits = size.x <= self.canvas.size.x
+            && size.y <= self.canvas.size.y
+            && size.z <= self.canvas.size.z;
         if !fits && !o.reference {
             ui.label(
-                RichText::new("Bigger than the printer's build space")
-                    .color(Color32::from_rgb(240, 170, 80)),
+                RichText::new("Bigger than the canvas").color(Color32::from_rgb(240, 170, 80)),
             );
         }
 
         ui.horizontal_wrapped(|ui| {
             let mut reference = o.reference;
             if ui
-                .checkbox(&mut reference, "Reference (R)")
+                .checkbox(&mut reference, "Reference (Shift+R)")
                 .on_hover_text("See-through, measurable, never exported. For building around.")
                 .changed()
             {
@@ -765,7 +923,7 @@ impl App {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Put on bed (B)").clicked() {
+            if ui.button("Put on floor (B)").clicked() {
                 self.run(&ctx, Command::Drop);
             }
             if ui.button("Delete").clicked() {
@@ -866,14 +1024,25 @@ impl App {
                 }
             }
         });
-        ui.horizontal(|ui| match &self.status {
-            Some((text, true)) => {
+        let live = self.transform.as_ref().map(|t| {
+            let typed = if t.typed.is_empty() {
+                String::new()
+            } else {
+                format!("   typed: {}", t.typed)
+            };
+            format!("{}{typed}", self.preview.1)
+        });
+        ui.horizontal(|ui| match (&live, &self.status) {
+            (Some(text), _) => {
+                ui.label(RichText::new(text).strong());
+            }
+            (None, Some((text, true))) => {
                 ui.label(RichText::new(text).color(Color32::from_rgb(240, 170, 80)));
             }
-            Some((text, false)) => {
+            (None, Some((text, false))) => {
                 ui.label(text);
             }
-            None => {
+            (None, None) => {
                 ui.label(
                     RichText::new("Welcome. Open a model with Ctrl+O, or press F1 for keys.")
                         .weak(),
@@ -886,14 +1055,137 @@ impl App {
 
     /// The keys that make sense right now, always on screen.
     fn hints(&self) -> String {
+        if let Some(t) = &self.transform {
+            let what = match t.kind {
+                Kind::Move => "Move the pointer",
+                Kind::Rotate => "Circle the pointer around it",
+                Kind::Scale => "Pointer away or towards it",
+            };
+            return format!(
+                "{what}  ·  X Y Z lock an axis  ·  type a number  ·  Ctrl snap  ·  Enter or click apply  ·  Esc cancel"
+            );
+        }
         match self.tool {
-            Tool::Measure { first: None } => "Click the first point (corners snap)  ·  Esc stop".into(),
+            Tool::Measure { first: None } => {
+                "Click the first point (corners snap)  ·  Esc stop".into()
+            }
             Tool::Measure { first: Some(_) } => "Click the second point  ·  Esc stop".into(),
             Tool::Select if self.scene.selected.is_some() => {
-                "Space command  ·  M measure  ·  R reference  ·  B on bed  ·  H hide  ·  Del remove  ·  F frame  ·  Tab next  ·  Esc deselect  ·  F1 help".into()
+                "W move  ·  E rotate  ·  R scale  ·  B on floor  ·  M measure  ·  Shift+R reference  ·  H hide  ·  Del remove  ·  Space command  ·  F1 help".into()
             }
             Tool::Select => {
-                "Space command  ·  Ctrl+O open  ·  Ctrl+E export  ·  Arrows orbit  ·  1 3 7 views  ·  F frame  ·  Tab select  ·  F1 help".into()
+                "Shift+A add a shape  ·  Ctrl+O open  ·  Ctrl+E export  ·  Arrows orbit  ·  1 3 7 views  ·  F frame  ·  Tab select  ·  Space command  ·  F1 help".into()
+            }
+        }
+    }
+
+    /// Shift+A: pick a shape with a number key or a click.
+    fn add_window(&mut self, ctx: &egui::Context) {
+        if !self.show_add {
+            return;
+        }
+        let mut open = true;
+        let mut picked = None;
+        egui::Window::new("Add a shape")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                for (n, shape) in Shape::DEFAULTS.into_iter().enumerate() {
+                    let text = format!("{}   {}   ({})", n + 1, shape.name(), shape.command());
+                    if ui.button(text).clicked() {
+                        picked = Some(shape);
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(RichText::new("Exact sizes: Esc, then type e.g. box 40 20 5").weak());
+                ui.input_mut(|i| {
+                    let keys = [
+                        Key::Num1,
+                        Key::Num2,
+                        Key::Num3,
+                        Key::Num4,
+                        Key::Num5,
+                        Key::Num6,
+                    ];
+                    for (n, key) in keys.into_iter().enumerate() {
+                        if i.consume_key(Modifiers::NONE, key) {
+                            picked = Some(Shape::DEFAULTS[n]);
+                        }
+                    }
+                    if i.consume_key(Modifiers::NONE, Key::Escape) {
+                        self.show_add = false;
+                    }
+                });
+            });
+        if let Some(shape) = picked {
+            self.show_add = false;
+            self.run(ctx, Command::Add(shape));
+        } else if !open {
+            self.show_add = false;
+        }
+    }
+
+    /// A column of tool buttons, so everything works with a mouse or pen.
+    fn toolbar(&mut self, ui: &mut egui::Ui) {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        ui.add_space(4.0);
+        let moving = self.transform.as_ref().map(|t| t.kind);
+        let tools = [
+            ("Select", "Click to pick an object (Q)", None),
+            ("Move", "Move it (W)", Some(Kind::Move)),
+            ("Rotate", "Turn it (E)", Some(Kind::Rotate)),
+            ("Scale", "Resize it (R)", Some(Kind::Scale)),
+        ];
+        for (short, tip, kind) in tools {
+            let on = match kind {
+                None => moving.is_none() && self.tool == Tool::Select,
+                k => moving == k,
+            };
+            if ui.selectable_label(on, short).on_hover_text(tip).clicked() {
+                match kind {
+                    None => {
+                        self.cancel_transform();
+                        self.tool = Tool::Select;
+                    }
+                    Some(k) => self.start_transform(k),
+                }
+            }
+        }
+        let measuring = matches!(self.tool, Tool::Measure { .. });
+        if ui
+            .selectable_label(measuring, "Measure")
+            .on_hover_text("Measure (M)")
+            .clicked()
+        {
+            self.run(&ui.ctx().clone(), Command::Measure);
+        }
+        ui.separator();
+        if ui
+            .button("Add")
+            .on_hover_text("Add a shape (Shift+A)")
+            .clicked()
+        {
+            self.show_add = true;
+        }
+        // While moving, axis buttons for mouse and pen.
+        if let Some(t) = self.transform.as_mut() {
+            ui.separator();
+            for axis in [Axis::X, Axis::Y, Axis::Z] {
+                if ui
+                    .selectable_label(t.axis == Some(axis), format!("{axis:?} axis"))
+                    .on_hover_text("Lock to this axis")
+                    .clicked()
+                {
+                    t.toggle_axis(axis);
+                }
+            }
+            ui.separator();
+            if ui.button("Apply").clicked() {
+                self.apply_transform();
+            } else if ui.button("Cancel").clicked() {
+                self.cancel_transform();
             }
         }
     }
@@ -1042,6 +1334,10 @@ impl eframe::App for App {
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
+        egui::Panel::left("tools")
+            .resizable(false)
+            .exact_size(76.0)
+            .show(ui, |ui| self.toolbar(ui));
         egui::Panel::right("side")
             .resizable(true)
             .default_size(250.0)
@@ -1051,6 +1347,7 @@ impl eframe::App for App {
             .show(ui, |ui| viewport::show(self, ui));
 
         self.export_window(&ctx);
+        self.add_window(&ctx);
         self.help_window(&ctx);
     }
 
@@ -1066,6 +1363,12 @@ impl eframe::App for App {
 /// "65.00 × 40.00 × 20.00"
 pub fn dims(v: Vec3) -> String {
     format!("{:.2} × {:.2} × {:.2}", v.x, v.y, v.z)
+}
+
+/// "100 × 120 × 100"
+fn dims_short(v: Vec3) -> String {
+    let n = |f: f32| format!("{f:.1}").trim_end_matches(".0").to_string();
+    format!("{} × {} × {}", n(v.x), n(v.y), n(v.z))
 }
 
 fn dims_signed(v: Vec3) -> String {
