@@ -3,7 +3,7 @@
 //! fill, bridge, smooth. Each tool takes the model and the selection and
 //! gives back new ones, so it can be undone and tested on its own.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use glam::{Mat4, Vec3};
 
@@ -1233,6 +1233,301 @@ pub fn mirror_points(poly: &PolyMesh, sel: &Selection, axis: usize) -> Done {
     Ok((out, sel.clone()))
 }
 
+/// Edges where the faces either side meet at more than `degrees`.
+pub fn sharp_edges(poly: &PolyMesh, degrees: f32) -> BTreeSet<Edge> {
+    let cos = degrees.to_radians().cos();
+    faces_by_edge(poly)
+        .into_iter()
+        .filter(|(_, f)| f.len() == 2 && poly.normal(f[0]).dot(poly.normal(f[1])) < cos)
+        .map(|(e, _)| e)
+        .collect()
+}
+
+/// Bevels edges: each becomes a strip `width` mm in from it on both
+/// faces, flat (one segment) or rounded in `segments` steps. Where
+/// bevelled edges meet, the corner gets a cap. Selects the new faces.
+pub fn bevel(poly: &PolyMesh, edges: &BTreeSet<Edge>, width: f32, segments: u32) -> Done {
+    if width.is_nan() || width <= 0.0 {
+        return Err("Bevel needs a width above 0".into());
+    }
+    let segments = segments.clamp(1, 32);
+    let by_edge = faces_by_edge(poly);
+    let sel: BTreeSet<Edge> = edges
+        .iter()
+        .copied()
+        .filter(|e| by_edge.get(e).is_some_and(|f| f.len() == 2))
+        .collect();
+    if sel.is_empty() {
+        return Err("Select edges to bevel (each between two faces)".into());
+    }
+    let is_sel = |a: u32, b: u32| sel.contains(&edge(a, b));
+    let touched: BTreeSet<u32> = sel.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let pos = |i: u32| poly.positions[i as usize];
+    // Each face's corner at a point: the points before and after it.
+    let corner = |f: usize, v: u32| -> (u32, u32) {
+        let face = &poly.faces[f];
+        let i = face.iter().position(|&x| x == v).unwrap_or(0);
+        let n = face.len();
+        (face[(i + n - 1) % n], face[(i + 1) % n])
+    };
+    // (point, the point before it) and (point, the point after it) to face.
+    let mut by_prev: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut by_next: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut first: BTreeMap<u32, usize> = BTreeMap::new();
+    for (fi, f) in poly.faces.iter().enumerate() {
+        let n = f.len();
+        for (i, &v) in f.iter().enumerate() {
+            if touched.contains(&v) {
+                by_prev.insert((v, f[(i + n - 1) % n]), fi);
+                by_next.insert((v, f[(i + 1) % n]), fi);
+                first.entry(v).or_insert(fi);
+            }
+        }
+    }
+    // The faces round each point, in order (each one's next edge is the
+    // following one's previous edge), and whether they close up.
+    let mut fans: BTreeMap<u32, (Vec<usize>, bool)> = BTreeMap::new();
+    for (&v, &start) in &first {
+        let mut f = start;
+        let mut closed = false;
+        let mut steps = 0;
+        while let Some(&g) = by_next.get(&(v, corner(f, v).0)) {
+            if g == start || steps > 64 {
+                closed = true;
+                break;
+            }
+            f = g;
+            steps += 1;
+        }
+        let begin = if closed { start } else { f };
+        let mut fan = vec![begin];
+        let mut f = begin;
+        while let Some(&g) = by_prev.get(&(v, corner(f, v).1)) {
+            if g == begin || fan.contains(&g) {
+                break;
+            }
+            fan.push(g);
+            f = g;
+        }
+        fans.insert(v, (fan, closed));
+    }
+    let mut out = poly.clone();
+    let push = |out: &mut PolyMesh, p: Vec3| {
+        out.positions.push(p);
+        (out.positions.len() - 1) as u32
+    };
+    // Where the strips start on each face: along unselected edges, or
+    // in from both edges where two bevelled edges meet.
+    let mut along: BTreeMap<(u32, u32), Vec<f32>> = BTreeMap::new();
+    let mut inner: HashMap<(usize, u32), u32> = HashMap::new();
+    for (&v, (fan, _)) in &fans {
+        for &f in fan {
+            let (prev, next) = corner(f, v);
+            let d1 = (pos(prev) - pos(v)).normalize_or_zero();
+            let d2 = (pos(next) - pos(v)).normalize_or_zero();
+            let reach = width / d1.cross(d2).length().max(0.1);
+            match (is_sel(prev, v), is_sel(v, next)) {
+                (true, true) => {
+                    let p = push(&mut out, pos(v) + (d1 + d2) * reach);
+                    inner.insert((f, v), p);
+                }
+                (true, false) => along.entry((v, next)).or_default().push(reach),
+                (false, true) => along.entry((v, prev)).or_default().push(reach),
+                (false, false) => {
+                    along.entry((v, prev)).or_default();
+                    along.entry((v, next)).or_default();
+                }
+            }
+        }
+    }
+    let mut slid: HashMap<(u32, u32), u32> = HashMap::new();
+    for ((v, u), reach) in along {
+        let to = pos(u) - pos(v);
+        let most = to.length() * if touched.contains(&u) { 0.49 } else { 0.98 };
+        let d = if reach.is_empty() {
+            width
+        } else {
+            reach.iter().sum::<f32>() / reach.len() as f32
+        };
+        let p = push(&mut out, pos(v) + to.normalize_or_zero() * d.min(most));
+        slid.insert((v, u), p);
+    }
+    let points_of = |f: usize, v: u32| -> Vec<u32> {
+        let (prev, next) = corner(f, v);
+        match (is_sel(prev, v), is_sel(v, next)) {
+            (true, true) => vec![inner[&(f, v)]],
+            (true, false) => vec![slid[&(v, next)]],
+            (false, true) => vec![slid[&(v, prev)]],
+            (false, false) => vec![slid[&(v, prev)], slid[&(v, next)]],
+        }
+    };
+    // The profile across a strip's end, from one face's point to the
+    // other's: straight, or a round.
+    let mut arcs: HashMap<(u32, u32, u32), Vec<u32>> = HashMap::new();
+    let mut arc = |out: &mut PolyMesh, v: u32, x: u32, a: u32, b: u32, bend: f32| -> Vec<u32> {
+        let key = (v, a.min(b), a.max(b));
+        let chain = arcs.entry(key).or_insert_with(|| {
+            let (pa, pb) = (out.positions[key.1 as usize], out.positions[key.2 as usize]);
+            // The control point: on the edge (v to x), level with the ends.
+            let along = (pos(x) - pos(v)).normalize_or_zero();
+            let c = pos(v) + along * ((pa + pb) / 2.0 - pos(v)).dot(along);
+            let w = (bend / 2.0).cos();
+            let mut chain = vec![key.1];
+            for k in 1..segments {
+                let t = k as f32 / segments as f32;
+                let (u0, u1, u2) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * w, t * t);
+                let p = (pa * u0 + c * u1 + pb * u2) / (u0 + u1 + u2);
+                out.positions.push(p);
+                chain.push((out.positions.len() - 1) as u32);
+            }
+            chain.push(key.2);
+            chain
+        });
+        let mut chain = chain.clone();
+        if chain[0] != a {
+            chain.reverse();
+        }
+        chain
+    };
+    let bend = |f: usize, g: usize| poly.normal(f).dot(poly.normal(g)).clamp(-1.0, 1.0).acos();
+    // Faces lose their bevelled corners.
+    let mut faces: Vec<Vec<u32>> = Vec::new();
+    for f in 0..poly.faces.len() {
+        let mut face = Vec::new();
+        for &v in &poly.faces[f] {
+            if fans.contains_key(&v) {
+                face.extend(points_of(f, v));
+            } else {
+                face.push(v);
+            }
+        }
+        face.dedup();
+        while face.len() > 1 && face.first() == face.last() {
+            face.pop();
+        }
+        faces.push(face);
+    }
+    let mut made = BTreeSet::new();
+    // A strip along each edge.
+    for &(a, b) in &sel {
+        let (Some(&f1), Some(&f2)) = (by_prev.get(&(b, a)), by_prev.get(&(a, b))) else {
+            continue;
+        };
+        let bent = bend(f1, f2);
+        let at_a = arc(
+            &mut out,
+            a,
+            b,
+            points_of(f1, a)[0],
+            points_of(f2, a)[0],
+            bent,
+        );
+        let at_b = arc(
+            &mut out,
+            b,
+            a,
+            points_of(f1, b)[0],
+            points_of(f2, b)[0],
+            bent,
+        );
+        for k in 0..at_a.len() - 1 {
+            made.insert(faces.len());
+            faces.push(vec![at_b[k], at_a[k], at_a[k + 1], at_b[k + 1]]);
+        }
+    }
+    // A cap where bevelled edges meet.
+    for (&v, (fan, closed)) in &fans {
+        if !closed {
+            continue;
+        }
+        let mut cap = Vec::new();
+        // Round three bevelled edges: their three ends, whole.
+        let mut sides = Vec::new();
+        for (i, &f) in fan.iter().enumerate() {
+            let g = fan[(i + 1) % fan.len()];
+            let mine = points_of(f, v);
+            cap.extend(&mine);
+            let x = corner(f, v).1;
+            if is_sel(v, x) {
+                let theirs = points_of(g, v)[0];
+                let chain = arc(&mut out, v, x, *mine.last().unwrap(), theirs, bend(f, g));
+                cap.extend(&chain[1..chain.len() - 1]);
+                sides.push(chain);
+            }
+        }
+        cap.dedup();
+        while cap.len() > 1 && cap.first() == cap.last() {
+            cap.pop();
+        }
+        let unique: BTreeSet<u32> = cap.iter().copied().collect();
+        if cap.len() < 3 || unique.len() != cap.len() {
+            continue;
+        }
+        // Round the fan is clockwise from outside.
+        cap.reverse();
+        let at = |i: &u32| out.positions[*i as usize];
+        let mid = cap.iter().map(at).sum::<Vec3>() / cap.len() as f32;
+        let n = out.normal_of(&cap);
+        let flat = cap
+            .iter()
+            .all(|i| (at(i) - mid).dot(n).abs() < 1e-3 * width);
+        if segments == 1 || flat {
+            made.insert(faces.len());
+            faces.push(cap);
+            continue;
+        }
+        // Rounded: a dome round the corner's inner centre.
+        let normals: Vec<Vec3> = fan.iter().map(|&f| poly.normal(f)).collect();
+        let inner = pos(v) + offset(&normals, width);
+        let radius = cap.iter().map(|i| at(i).distance(inner)).sum::<f32>() / cap.len() as f32;
+        let on_dome = |p: Vec3| inner + (p - inner).normalize_or_zero() * radius;
+        let mut dome = Vec::new();
+        if fan.len() == 3 && sides.len() == 3 && cap.len() == 3 * segments as usize {
+            // A triangle of rows, from the first end to the far corner.
+            let n = segments as usize;
+            let (ab, bc, ca) = (&sides[0], &sides[1], &sides[2]);
+            let mut rows = vec![ab.clone()];
+            for k in 1..n {
+                let (first, last) = (ca[n - k], bc[k]);
+                let (pf, pl) = (out.positions[first as usize], out.positions[last as usize]);
+                let mut row = vec![first];
+                for j in 1..n - k {
+                    let t = j as f32 / (n - k) as f32;
+                    row.push(push(&mut out, on_dome(pf.lerp(pl, t))));
+                }
+                row.push(last);
+                rows.push(row);
+            }
+            rows.push(vec![bc[n]]);
+            for k in 0..n {
+                let (a, b) = (&rows[k], &rows[k + 1]);
+                for j in 0..a.len() - 1 {
+                    dome.push(vec![a[j + 1], a[j], b[j]]);
+                    if j + 1 < b.len() {
+                        dome.push(vec![a[j + 1], b[j], b[j + 1]]);
+                    }
+                }
+            }
+        } else {
+            // Any other corner: triangles to a point in the middle.
+            let mid = cap.iter().map(at).sum::<Vec3>() / cap.len() as f32;
+            let c = push(&mut out, on_dome(mid));
+            for i in 0..cap.len() {
+                dome.push(vec![cap[i], cap[(i + 1) % cap.len()], c]);
+            }
+        }
+        for face in dome {
+            made.insert(faces.len());
+            faces.push(face);
+        }
+    }
+    out.faces = faces;
+    out.compact();
+    let mut next = Selection::new(Elem::Face);
+    next.faces = made;
+    Ok((out, next))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1601,5 +1896,74 @@ mod tests {
         let top = face_towards(&p, Vec3::Z);
         let (out, _) = set_coordinate(&p, &faces(&p, &[top]), 2, 25.0).unwrap();
         check(&out, 2500.0);
+    }
+    #[test]
+    fn bevelling_edges() {
+        let p = cuboid(Vec3::splat(10.0));
+        let top = face_towards(&p, Vec3::Z);
+        let front = face_towards(&p, -Vec3::Y);
+        let shared: BTreeSet<Edge> = PolyMesh::face_edges(&p.faces[top])
+            .map(|(a, b)| edge(a, b))
+            .filter(|e| PolyMesh::face_edges(&p.faces[front]).any(|(a, b)| edge(a, b) == *e))
+            .collect();
+        assert_eq!(shared.len(), 1);
+        // One edge, flat: a 1 mm triangle off along 10 mm.
+        let (one, made) = bevel(&p, &shared, 1.0, 1).unwrap();
+        check(&one, 1000.0 - 0.5 * 10.0);
+        assert_eq!(made.faces.len(), 1);
+        // Rounded: close to a quarter round.
+        let (round, made) = bevel(&p, &shared, 1.0, 8).unwrap();
+        assert_eq!(made.faces.len(), 8 + 2);
+        let m = round.triangulate();
+        assert_eq!(m.open_edges(), 0);
+        let want = 1000.0 - (1.0 - std::f32::consts::FRAC_PI_4) * 10.0;
+        assert!((m.volume() - want).abs() < 0.1, "{}", m.volume());
+        // Every edge: 6 faces, 12 strips, 8 corner caps.
+        let all = sharp_edges(&p, 30.0);
+        assert_eq!(all.len(), 12);
+        let (chamfered, made) = bevel(&p, &all, 1.0, 1).unwrap();
+        assert_eq!(chamfered.faces.len(), 26);
+        assert_eq!(made.faces.len(), 20);
+        let m = chamfered.triangulate();
+        assert_eq!(m.open_edges(), 0);
+        assert_eq!(m.size(), Vec3::splat(10.0));
+        // 12 prisms of 0.5 x 8, and a little more at the 8 corners.
+        assert!(m.volume() < 1000.0 - 48.0 && m.volume() > 1000.0 - 60.0);
+        let (rounded, _) = bevel(&p, &all, 2.0, 4).unwrap();
+        let m = rounded.triangulate();
+        assert_eq!(m.open_edges(), 0);
+        let (lo, hi) = m.bounds().unwrap();
+        let middle = (lo + hi) / 2.0;
+        for f in 0..rounded.faces.len() {
+            let c = rounded.centre(f) - middle;
+            assert!(rounded.normal(f).dot(c) > 0.0, "face {f} points in");
+            // Still convex: nothing sticks out past any face.
+            let (n, at) = (rounded.normal(f), rounded.centre(f));
+            for p in &rounded.positions {
+                assert!((*p - at).dot(n) < 1e-3, "{p} sticks out past face {f}");
+            }
+        }
+        // A box rounded 2 mm all over is about 907.7; 4 steps cut a little.
+        assert!(m.volume() > 895.0 && m.volume() < 907.7, "{}", m.volume());
+    }
+
+    #[test]
+    fn bevelling_with_symmetry() {
+        // Half a box, open down the middle: bevel its top front edge.
+        let p = cuboid(Vec3::new(20.0, 10.0, 10.0));
+        let m = Mirror {
+            point: Vec3::ZERO,
+            normal: Vec3::X,
+        };
+        let half = bisect(&p, &m);
+        let top = face_towards(&half, Vec3::Z);
+        let front = face_towards(&half, -Vec3::Y);
+        let shared: BTreeSet<Edge> = PolyMesh::face_edges(&half.faces[top])
+            .map(|(a, b)| edge(a, b))
+            .filter(|e| PolyMesh::face_edges(&half.faces[front]).any(|(a, b)| edge(a, b) == *e))
+            .collect();
+        let (out, _) = bevel(&half, &shared, 1.0, 1).unwrap();
+        let (whole, _) = mirrored(&out, &m);
+        check(&whole, 2000.0 - 0.5 * 20.0);
     }
 }

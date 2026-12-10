@@ -107,6 +107,7 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("W / E / R", "move / rotate / scale the selection"),
             ("Shift+E", "extrude: pull faces or edges out"),
             ("Shift+I", "inset: shrink faces into themselves"),
+            ("Ctrl+B", "bevel the selected edges; Up / Down to round"),
             ("L", "loop cut across the selected edge"),
             ("K", "knife: cut between two points or edges"),
             ("Shift+M", "merge points into one"),
@@ -164,6 +165,12 @@ Exact positions: type them in the panel on the right (drag or click a \
 number), or use at: at z 0 puts the selected points (or the object's \
 bottom) at height 0; at 10 0 5 puts their middle there. While moving \
 with W, hold Shift to snap onto the nearest corner of other geometry.
+
+Rounded or chamfered edges: select edges (2, then click; double-click \
+for a whole loop), Ctrl+B, move the pointer right or type the width, \
+Up / Down for a rounder or flatter bevel, Enter. Or type bevel 1 4: 1 mm, \
+rounded in 4 steps. Outside edit mode, bevel 1 does every sharp edge of \
+the object, and round 1 rounds them smoothly.
 
 A case or box with walls: shell 1.6 (or the Walls button) hollows the \
 object into 1.6 mm walls. In edit mode, the selected faces become the \

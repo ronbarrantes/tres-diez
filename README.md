@@ -79,6 +79,7 @@ finishes. It works like Blender's.
 | --- | --- | --- |
 | Shift+E | extrude | pulls faces out (or edges into new faces); type how far |
 | Shift+I | inset | shrinks faces into themselves, with a ring around |
+| Ctrl+B | bevel | rounds or chamfers the selected edges; drag or type the width, Up / Down for more steps round |
 | L | loop cut | cuts all the way round across the selected edge; `cut 3` makes 3 |
 | K | knife | cuts a face between two points, or through two edges' middles |
 | Shift+M | merge | merges points into one |
@@ -87,6 +88,9 @@ finishes. It works like Blender's.
 | Shift+S | smooth | rounds the whole object off (`subdivide` keeps the shape) |
 | X | delete | deletes the selection |
 
+- `bevel 1 4` bevels the selected edges 1 mm, rounded in 4 steps; outside
+  edit mode `bevel 1` does every sharp edge, and `round 1` rounds them
+  smoothly. Corners where bevelled edges meet get a cap.
 - **Walls** (`shell 1.6`): hollows it into 1.6 mm walls, like a case.
   The selected faces become the opening; with none selected (or outside
   edit mode) it's a closed hollow part.
@@ -193,6 +197,7 @@ commands. **F1** lists them all.
 | `view top`, `frame`, `ortho` | views |
 | `canvas 100 120 100` | the canvas size, e.g. your printer's |
 | `edit`, `extrude 5`, `inset 2`, `cut 2`... | edit mode and its tools (above) |
+| `bevel 1 4`, `round 1` | rounded or chamfered edges (above) |
 | `shell 1.6`, `at z 0`, `loop`, `grow`, `shrink` | walls, exact positions, selecting (above) |
 | `duplicate`, `mirror x`, `symmetry x`, `array 10 x 12` | copies and mirrors (above) |
 

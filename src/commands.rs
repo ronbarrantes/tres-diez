@@ -61,6 +61,9 @@ pub enum Command {
     Extrude(Option<f32>),
     /// Shrink the selected faces into themselves, with a ring around.
     Inset(Option<f32>),
+    /// Bevel the selected edges (or every sharp edge): width in mm, and
+    /// how many steps round. No width: with the pointer.
+    Bevel(Option<f32>, u32),
     /// Loop cut across the selected edge, this many times.
     LoopCut(u32),
     Knife,
@@ -179,6 +182,11 @@ pub const LIST: &[(&str, &str)] = &[
         "inset 2",
         "shrink the selected faces 2 mm into themselves (Shift+I)",
     ),
+    (
+        "bevel 1 [4]",
+        "bevel the selected edges 1 mm, rounded in 4 steps (Ctrl+B); outside edit mode, every sharp edge",
+    ),
+    ("round 2", "same as bevel 2 6: a smooth round"),
     ("cut [2]", "loop cut across the selected edge, 2 times (L)"),
     ("knife", "cut a face between two points or edges (K)"),
     ("merge", "merge the selected points into one (Shift+M)"),
@@ -388,6 +396,21 @@ pub fn parse(line: &str) -> Result<Command, String> {
             [n] => Command::Inset(Some(positive(*n)?)),
             _ => return Err("inset takes one number: how far in, in mm".into()),
         },
+        "bevel" | "chamfer" | "fillet" | "round" => {
+            let steps = if verb == "round" || verb == "fillet" {
+                6
+            } else {
+                1
+            };
+            match numbers()?.as_slice() {
+                [] => Command::Bevel(None, steps),
+                [w] => Command::Bevel(Some(positive(*w)?), steps),
+                [w, n] if n.fract() == 0.0 && (1.0..=32.0).contains(n) => {
+                    Command::Bevel(Some(positive(*w)?), *n as u32)
+                }
+                _ => return Err("bevel takes a width in mm, then how many steps (1 to 32)".into()),
+            }
+        }
         "cut" | "loopcut" => Command::LoopCut(count(1, 64)?),
         "loop" | "loops" => Command::Loop,
         "grow" | "more" => Command::Grow(true),
@@ -607,6 +630,11 @@ mod tests {
         );
         assert!(parse("array 1 x 12").is_err());
         assert_eq!(parse("shell 1.6"), Ok(Command::Shell(1.6)));
+        assert_eq!(parse("bevel 1"), Ok(Command::Bevel(Some(1.0), 1)));
+        assert_eq!(parse("bevel 0.5 4"), Ok(Command::Bevel(Some(0.5), 4)));
+        assert_eq!(parse("round 2"), Ok(Command::Bevel(Some(2.0), 6)));
+        assert_eq!(parse("bevel"), Ok(Command::Bevel(None, 1)));
+        assert!(parse("bevel 1 0").is_err());
         assert_eq!(parse("at z 0"), Ok(Command::At([None, None, Some(0.0)])));
         assert_eq!(
             parse("at 1 2 3"),

@@ -48,8 +48,9 @@ precision.
    - Exact positions in the side panel and with `at z 0`; Shift snaps
      onto other geometry's corners while moving.
    - Loop select (double-click or Alt+click), grow and shrink (] [).
-5. [ ] **Bevel:** round or chamfer edges and corners, with a typed width
-   and number of segments.
+5. [x] **Bevel** (v0.7). Round or chamfer edges (Ctrl+B or `bevel 1 4`):
+   a typed width and number of steps round, corners capped; outside
+   edit mode, every sharp edge at once.
 6. [ ] **Booleans:** join, cut and hollow solid shapes; cut an object
    in two along a plane.
 7. [x] **Save and reopen a scene** (v0.5). Ctrl+S saves a 3MF that

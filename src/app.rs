@@ -622,6 +622,7 @@ impl App {
             | Command::SelectAll
             | Command::Extrude(_)
             | Command::Inset(_)
+            | Command::Bevel(..)
             | Command::LoopCut(_)
             | Command::Knife
             | Command::Merge
@@ -1785,6 +1786,11 @@ impl App {
                 Command::Inset(None),
             ),
             (
+                "Bevel",
+                "Bevel the selected edges: drag or type the width, Up / Down to round (Ctrl+B)",
+                Command::Bevel(None, 1),
+            ),
+            (
                 "Loop cut",
                 "Cut round across an edge (L)",
                 Command::LoopCut(1),
@@ -2099,7 +2105,7 @@ fn dims_signed(v: Vec3) -> String {
 }
 
 /// Edit mode's tools, for the menu.
-fn edit_tools() -> [(&'static str, Command); 12] {
+fn edit_tools() -> [(&'static str, Command); 13] {
     [
         ("Select all / none   A", Command::SelectAll),
         ("Select loop   Alt+click", Command::Loop),
@@ -2107,6 +2113,7 @@ fn edit_tools() -> [(&'static str, Command); 12] {
         ("Shrink selection   [", Command::Grow(false)),
         ("Extrude   Shift+E", Command::Extrude(None)),
         ("Inset   Shift+I", Command::Inset(None)),
+        ("Bevel edges   Ctrl+B", Command::Bevel(None, 1)),
         ("Loop cut   L", Command::LoopCut(1)),
         ("Knife   K", Command::Knife),
         ("Merge points   Shift+M", Command::Merge),
@@ -2117,8 +2124,10 @@ fn edit_tools() -> [(&'static str, Command); 12] {
 }
 
 /// Tools for the whole object (or, in edit mode, also the selection).
-fn whole_tools() -> [(&'static str, Command); 6] {
+fn whole_tools() -> [(&'static str, Command); 8] {
     [
+        ("Chamfer edges 1 mm", Command::Bevel(Some(1.0), 1)),
+        ("Round edges 1 mm", Command::Bevel(Some(1.0), 6)),
         ("Hollow into 2 mm walls (shell)", Command::Shell(2.0)),
         ("Fill holes / make face   Shift+F", Command::Fill),
         ("Smooth (round off)   Shift+S", Command::Smooth(1)),
