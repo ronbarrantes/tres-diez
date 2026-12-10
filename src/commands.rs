@@ -51,6 +51,12 @@ pub enum Command {
     Hide,
     Delete,
     Select(String),
+    /// Join, subtract or overlap the selected object with another one (by
+    /// name; empty: the only other part). The other one is used up.
+    Combine(crate::boolean::Op, String),
+    /// Cut the selected object in two across an axis, at a position
+    /// (none: through its middle). Both halves are closed.
+    Split(Axis, Option<f32>),
     Rename(String),
     Canvas([f32; 3]),
     /// Edit mode: points, edges and faces (Tab).
@@ -187,6 +193,22 @@ pub const LIST: &[(&str, &str)] = &[
         "bevel the selected edges 1 mm, rounded in 4 steps (Ctrl+B); outside edit mode, every sharp edge",
     ),
     ("round 2", "same as bevel 2 6: a smooth round"),
+    (
+        "join Cylinder",
+        "join the selected object and Cylinder into one",
+    ),
+    (
+        "subtract Cylinder",
+        "cut Cylinder out of the selected object (a hole, a pocket)",
+    ),
+    (
+        "overlap Cylinder",
+        "keep only where the selected object and Cylinder overlap",
+    ),
+    (
+        "split z 5",
+        "cut the selected object in two at z 5, both halves closed (no number: the middle)",
+    ),
     ("cut [2]", "loop cut across the selected edge, 2 times (L)"),
     ("knife", "cut a face between two points or edges (K)"),
     ("merge", "merge the selected points into one (Shift+M)"),
@@ -249,6 +271,13 @@ pub fn parse(line: &str) -> Result<Command, String> {
         return Err("Type a command, e.g. help".into());
     };
     let rest: Vec<&str> = words.collect();
+    let number = |w: &str| -> Result<f32, String> {
+        w.trim_end_matches("mm")
+            .parse::<f32>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("'{w}' isn't a number"))
+    };
     let numbers = || -> Result<Vec<f32>, String> {
         rest.iter()
             .map(|w| {
@@ -370,6 +399,20 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "ref" | "reference" => Command::Reference,
         "hide" | "show" => Command::Hide,
         "delete" | "del" | "remove" | "rm" => Command::Delete,
+        "join" | "union" | "merge-with" => Command::Combine(crate::boolean::Op::Join, text()),
+        "subtract" | "minus" | "difference" | "carve" | "drill" => {
+            Command::Combine(crate::boolean::Op::Cut, text())
+        }
+        "overlap" | "intersect" | "common" => Command::Combine(crate::boolean::Op::Overlap, text()),
+        "split" | "halve" | "slice" => match rest.as_slice() {
+            [] => Command::Split(Axis::Z, None),
+            [a] if Axis::parse(a).is_some() => Command::Split(Axis::parse(a).unwrap(), None),
+            [n] => Command::Split(Axis::Z, Some(number(n)?)),
+            [a, n] if Axis::parse(a).is_some() => {
+                Command::Split(Axis::parse(a).unwrap(), Some(number(n)?))
+            }
+            _ => return Err("split takes an axis and where, e.g. split z 5".into()),
+        },
         "select" | "sel" => {
             let name = text();
             if name.is_empty() {
@@ -633,6 +676,15 @@ mod tests {
         assert_eq!(parse("bevel 1"), Ok(Command::Bevel(Some(1.0), 1)));
         assert_eq!(parse("bevel 0.5 4"), Ok(Command::Bevel(Some(0.5), 4)));
         assert_eq!(parse("round 2"), Ok(Command::Bevel(Some(2.0), 6)));
+        use crate::boolean::Op;
+        assert_eq!(
+            parse("subtract Cylinder 2"),
+            Ok(Command::Combine(Op::Cut, "Cylinder 2".into()))
+        );
+        assert_eq!(parse("join"), Ok(Command::Combine(Op::Join, String::new())));
+        assert_eq!(parse("split"), Ok(Command::Split(Axis::Z, None)));
+        assert_eq!(parse("split x 2.5"), Ok(Command::Split(Axis::X, Some(2.5))));
+        assert_eq!(parse("split 4"), Ok(Command::Split(Axis::Z, Some(4.0))));
         assert_eq!(parse("bevel"), Ok(Command::Bevel(None, 1)));
         assert!(parse("bevel 1 0").is_err());
         assert_eq!(parse("at z 0"), Ok(Command::At([None, None, Some(0.0)])));

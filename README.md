@@ -5,11 +5,11 @@ from a laptop keyboard and trackpad, on Windows, Mac, Linux and in the
 browser. ("Tres D" sounds like 3D.)
 
 Right now it has starting shapes, move / rotate / scale with exact
-numbers, an edit mode like Blender's (extrude, inset, loop cut, knife,
-merge, fill, bridge, smooth), symmetry, duplicates and arrays,
-measuring, and STL / 3MF / OBJ in and out.
-Bevel and booleans come next: see the [roadmap](docs/ROADMAP.md) and the
-[vision](docs/VISION.md).
+numbers, an edit mode like Blender's (extrude, inset, bevel, loop cut,
+knife, merge, fill, bridge, smooth, walls), symmetry, duplicates and
+arrays, joining and cutting solids, cutting in two, measuring, saving
+scenes, and STL / 3MF / OBJ in and out. Print checks come next: see the
+[roadmap](docs/ROADMAP.md) and the [vision](docs/VISION.md).
 
 ## Download
 
@@ -122,6 +122,23 @@ finishes. It works like Blender's.
   the one before; e.g. the segments of an articulated dragon. The panel
   on the right has the same settings.
 
+### Join, subtract, split
+
+Like Tinkercad or Blender's booleans, for solid (watertight) parts:
+
+- `join Cylinder` makes the selected object and Cylinder one part.
+- `subtract Cylinder` cuts Cylinder out of the selected object: holes,
+  pockets, a slot for a keyring.
+- `overlap Cylinder` keeps only where they overlap.
+- `split z 5` cuts the selected object in two at z 5 (no number: through
+  its middle), both halves closed: e.g. a case and its lid.
+
+The other object is used up (**Ctrl+Z** brings it back; **Shift+D** first
+to keep a copy). The panel on the right has the same, under **Combine and
+split**. Where shapes only just touch at odd angles the result can,
+rarely, come out with a crack a few microns wide: the panel then says
+it's not watertight, and `fill` closes it.
+
 ### Save, open and export
 
 - **Ctrl+S** saves the scene as a **3MF** file (**Ctrl+Shift+S**: save
@@ -198,6 +215,7 @@ commands. **F1** lists them all.
 | `canvas 100 120 100` | the canvas size, e.g. your printer's |
 | `edit`, `extrude 5`, `inset 2`, `cut 2`... | edit mode and its tools (above) |
 | `bevel 1 4`, `round 1` | rounded or chamfered edges (above) |
+| `join`, `subtract`, `overlap`, `split z 5` | combine solids, cut in two (above) |
 | `shell 1.6`, `at z 0`, `loop`, `grow`, `shrink` | walls, exact positions, selecting (above) |
 | `duplicate`, `mirror x`, `symmetry x`, `array 10 x 12` | copies and mirrors (above) |
 

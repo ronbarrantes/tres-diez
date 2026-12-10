@@ -172,6 +172,12 @@ Up / Down for a rounder or flatter bevel, Enter. Or type bevel 1 4: 1 mm, \
 rounded in 4 steps. Outside edit mode, bevel 1 does every sharp edge of \
 the object, and round 1 rounds them smoothly.
 
+Holes and joins: put a shape where the hole goes, select the part, \
+then subtract Cylinder (or Combine and split in the panel). join \
+Cylinder makes them one part, overlap keeps only the shared bit. The \
+other shape is used up: Shift+D it first to keep a copy. split z 5 cuts \
+the part in two at z 5, both halves closed, e.g. a case and its lid.
+
 A case or box with walls: shell 1.6 (or the Walls button) hollows the \
 object into 1.6 mm walls. In edit mode, the selected faces become the \
 opening, e.g. select the top face for an open box.

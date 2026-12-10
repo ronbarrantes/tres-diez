@@ -242,6 +242,56 @@ impl Scene {
             .unwrap()
     }
 
+    /// Gives object `keep` a new shape made with object `gone` (a join or
+    /// a cut), and removes `gone`, as one undo step.
+    pub fn combine(&mut self, keep: usize, gone: usize, poly: PolyMesh) {
+        if keep == gone || keep >= self.objects.len() || gone >= self.objects.len() {
+            return;
+        }
+        self.checkpoint();
+        let o = &mut self.objects[keep];
+        o.symmetry = None;
+        o.set_poly(poly);
+        self.objects.remove(gone);
+        self.selected = Some(if gone < keep { keep - 1 } else { keep });
+    }
+
+    /// Replaces the selected object with two parts (cut in two), as one
+    /// undo step. Selects the first.
+    pub fn split_selected(&mut self, parts: [(String, PolyMesh); 2]) {
+        let Some(i) = self.selected.filter(|&i| i < self.objects.len()) else {
+            return;
+        };
+        self.checkpoint();
+        let old = self.objects.remove(i);
+        for (k, (name, poly)) in parts.into_iter().enumerate() {
+            let mut o = Object::new(self.unique_name(&name), poly);
+            o.reference = old.reference;
+            self.objects.insert(i + k, o);
+        }
+        self.selected = Some(i);
+    }
+
+    /// An object by number (from 1) or name (whole, or part of it).
+    pub fn find(&self, name: &str) -> Option<usize> {
+        let lower = name.trim().to_lowercase();
+        name.trim()
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .filter(|&i| i < self.objects.len())
+            .or_else(|| {
+                self.objects
+                    .iter()
+                    .position(|o| o.name.to_lowercase() == lower)
+            })
+            .or_else(|| {
+                self.objects
+                    .iter()
+                    .position(|o| o.name.to_lowercase().contains(&lower))
+            })
+    }
+
     pub fn selected(&self) -> Option<&Object> {
         self.objects.get(self.selected?)
     }

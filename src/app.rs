@@ -60,6 +60,11 @@ pub struct App {
     show_add: bool,
     /// The array settings in the side panel.
     array: (u32, Axis, f32, f32, f32),
+    /// The side panel's other object for join / subtract / overlap.
+    combine_with: String,
+    /// The side panel's split: across which axis, where, and for which
+    /// object's shape (a new shape starts again from its middle).
+    split_at: (Axis, f32, u64),
     /// A position in the side panel is being dragged or typed in.
     nudging: bool,
     /// The last finished measurement: two points.
@@ -124,6 +129,8 @@ impl App {
             show_add: false,
             array: (5, Axis::X, 20.0, 1.0, 0.0),
             nudging: false,
+            combine_with: String::new(),
+            split_at: (Axis::Z, 0.0, 0),
             measurement: None,
             scroll_mode: ScrollMode::Auto,
             renderer,
@@ -560,32 +567,15 @@ impl App {
                 Some(name) => self.say(format!("Removed {name} (Ctrl+Z brings it back)")),
                 None => self.warn("Select an object to remove first"),
             },
-            Command::Select(name) => {
-                let found = name
-                    .parse::<usize>()
-                    .ok()
-                    .and_then(|n| n.checked_sub(1))
-                    .filter(|&i| i < self.scene.objects.len())
-                    .or_else(|| {
-                        let lower = name.to_lowercase();
-                        let objects = &self.scene.objects;
-                        objects
-                            .iter()
-                            .position(|o| o.name.to_lowercase() == lower)
-                            .or_else(|| {
-                                objects
-                                    .iter()
-                                    .position(|o| o.name.to_lowercase().contains(&lower))
-                            })
-                    });
-                match found {
-                    Some(i) => {
-                        self.scene.selected = Some(i);
-                        self.say(self.selected_report());
-                    }
-                    None => self.warn(format!("No object called {name}")),
+            Command::Combine(op, name) => self.combine(op, &name),
+            Command::Split(axis, at) => self.split(axis, at),
+            Command::Select(name) => match self.scene.find(&name) {
+                Some(i) => {
+                    self.scene.selected = Some(i);
+                    self.say(self.selected_report());
                 }
-            }
+                None => self.warn(format!("No object called {name}")),
+            },
             Command::Rename(name) => {
                 self.change_selected("rename", |o| o.name = name);
             }
@@ -1348,6 +1338,9 @@ impl App {
         self.copies_panel(ui, &o);
 
         ui.separator();
+        self.combine_panel(ui, &o);
+
+        ui.separator();
         ui.label(RichText::new("Fix the scale").strong());
         ui.horizontal_wrapped(|ui| {
             for (label, factor, tip) in [
@@ -1658,6 +1651,175 @@ impl App {
             self.scene.objects[i].set_poly(out);
         } else if let Some(o) = self.scene.selected_mut() {
             o.transform(m);
+        }
+    }
+
+    /// Joins, subtracts or overlaps the selected object with another.
+    fn combine(&mut self, op: crate::boolean::Op, name: &str) {
+        use crate::boolean::Op;
+        if self.edit.is_some() {
+            return self.warn("Finish editing first (Tab)");
+        }
+        let Some(keep) = self.scene.selected else {
+            return self.warn("Select an object first (click it)");
+        };
+        let others: Vec<usize> = (0..self.scene.objects.len())
+            .filter(|&i| i != keep && !self.scene.objects[i].reference)
+            .collect();
+        let word = match op {
+            Op::Join => "join",
+            Op::Cut => "subtract",
+            Op::Overlap => "overlap",
+        };
+        let other = if name.trim().is_empty() {
+            match others.as_slice() {
+                [one] => *one,
+                [] => return self.warn("It needs another object to work with"),
+                _ => return self.warn(format!("Which one? e.g. {word} Cylinder")),
+            }
+        } else {
+            match self.scene.find(name).filter(|&i| i != keep) {
+                Some(i) => i,
+                None => return self.warn(format!("No other object called {name}")),
+            }
+        };
+        let (a, b) = (&self.scene.objects[keep], &self.scene.objects[other]);
+        let (kept, used) = (a.name.clone(), b.name.clone());
+        match crate::boolean::boolean(&a.mesh, &b.mesh, op) {
+            Ok(poly) => {
+                self.scene.combine(keep, other, poly);
+                let what = match op {
+                    Op::Join => format!("Joined {used} into {kept}"),
+                    Op::Cut => format!("Cut {used} out of {kept}"),
+                    Op::Overlap => format!("Kept where {kept} and {used} overlap"),
+                };
+                self.say(format!("{what}. Ctrl+Z brings {used} back"));
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    /// Cuts the selected object in two across an axis.
+    fn split(&mut self, axis: Axis, at: Option<f32>) {
+        if self.edit.is_some() {
+            return self.warn("Finish editing first (Tab)");
+        }
+        let Some(o) = self.scene.selected() else {
+            return self.warn("Select an object first (click it)");
+        };
+        let Some((lo, hi)) = o.mesh.bounds() else {
+            return;
+        };
+        let i = axis.index();
+        let at = at.unwrap_or((lo[i] + hi[i]) / 2.0);
+        let names = match axis {
+            Axis::X => ["left", "right"],
+            Axis::Y => ["front", "back"],
+            Axis::Z => ["bottom", "top"],
+        };
+        let name = o.name.clone();
+        match crate::boolean::split_at(&o.mesh, i, at) {
+            Ok((first, second)) => {
+                self.scene.split_selected([
+                    (format!("{name} {}", names[0]), first),
+                    (format!("{name} {}", names[1]), second),
+                ]);
+                self.say(format!(
+                    "Cut in two at {} {at:.2}: {name} {} and {}",
+                    format!("{axis:?}").to_lowercase(),
+                    names[0],
+                    names[1]
+                ));
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    /// Join, subtract, overlap and split, for the selected object.
+    fn combine_panel(&mut self, ui: &mut egui::Ui, o: &crate::scene::Object) {
+        use crate::boolean::Op;
+        let ctx = ui.ctx().clone();
+        ui.label(RichText::new("Combine and split").strong());
+        let others: Vec<String> = self
+            .scene
+            .objects
+            .iter()
+            .filter(|x| x.name != o.name && !x.reference)
+            .map(|x| x.name.clone())
+            .collect();
+        if !others.contains(&self.combine_with) {
+            self.combine_with = others.first().cloned().unwrap_or_default();
+        }
+        if !others.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("With");
+                egui::ComboBox::from_id_salt("combine-with")
+                    .selected_text(self.combine_with.clone())
+                    .show_ui(ui, |ui| {
+                        for name in &others {
+                            ui.selectable_value(&mut self.combine_with, name.clone(), name);
+                        }
+                    });
+            });
+            ui.horizontal_wrapped(|ui| {
+                for (text, tip, op) in [
+                    ("Join", "Make them one part (or type: join Cylinder)", Op::Join),
+                    (
+                        "Subtract",
+                        "Cut the other one out of this: holes, pockets (or type: subtract Cylinder)",
+                        Op::Cut,
+                    ),
+                    (
+                        "Overlap",
+                        "Keep only where they overlap (or type: overlap Cylinder)",
+                        Op::Overlap,
+                    ),
+                ] {
+                    if ui.button(text).on_hover_text(tip).clicked() {
+                        let name = self.combine_with.clone();
+                        self.run(&ctx, Command::Combine(op, name));
+                    }
+                }
+            });
+        }
+        let (lo, hi) = o.mesh.bounds().unwrap_or_default();
+        let (axis, at, for_mesh) = &mut self.split_at;
+        if *for_mesh != o.mesh_id {
+            *for_mesh = o.mesh_id;
+            *at = (lo[axis.index()] + hi[axis.index()]) / 2.0;
+        }
+        let mut go = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Split at");
+            let before = *axis;
+            egui::ComboBox::from_id_salt("split-axis")
+                .selected_text(format!("{axis:?}"))
+                .width(36.0)
+                .show_ui(ui, |ui| {
+                    for a in [Axis::X, Axis::Y, Axis::Z] {
+                        ui.selectable_value(axis, a, format!("{a:?}"));
+                    }
+                });
+            if *axis != before {
+                *at = (lo[axis.index()] + hi[axis.index()]) / 2.0;
+            }
+            let i = axis.index();
+            ui.add(
+                egui::DragValue::new(at)
+                    .speed(0.1)
+                    .range(lo[i]..=hi[i])
+                    .suffix(" mm"),
+            );
+            go = ui
+                .button("Cut in two")
+                .on_hover_text(
+                    "Both halves closed, e.g. to print a case in two (or type: split z 5)",
+                )
+                .clicked();
+        });
+        if go {
+            let (axis, at, _) = self.split_at;
+            self.run(&ctx, Command::Split(axis, Some(at)));
         }
     }
 
@@ -2143,7 +2305,9 @@ fn position_row(ui: &mut egui::Ui, at: Vec3) -> (Option<Vec3>, bool) {
     let mut out = None;
     let mut active = false;
     for i in 0..3 {
-        let mut v = at[i];
+        // No "-0.00" for a hair below zero.
+        let shown = if at[i].abs() < 1e-4 { 0.0 } else { at[i] };
+        let mut v = shown;
         let r = ui.add(
             egui::DragValue::new(&mut v)
                 .speed(0.1)
@@ -2151,7 +2315,7 @@ fn position_row(ui: &mut egui::Ui, at: Vec3) -> (Option<Vec3>, bool) {
                 .prefix(["x ", "y ", "z "][i]),
         );
         active |= r.dragged() || r.has_focus();
-        if r.changed() && v != at[i] {
+        if r.changed() && v != shown {
             let mut d = Vec3::ZERO;
             d[i] = v - at[i];
             out = Some(d);
