@@ -9,8 +9,8 @@ use egui::{Key, KeyboardShortcut, Modifiers};
 use glam::{Mat4, Vec2, Vec3};
 
 use crate::app::App;
-use crate::commands::Command;
-use crate::edit::{self, Done, Elem, Pick, Selection};
+use crate::commands::{Axis, Command};
+use crate::edit::{self, Done, Elem, Mirror, Pick, Selection};
 use crate::mesh::Mesh;
 use crate::poly::PolyMesh;
 use crate::transform::{Kind, Transform};
@@ -58,6 +58,8 @@ pub struct Drawn {
     pub faces_id: u64,
     pub edges: Vec<(Vec3, Vec3)>,
     pub selected_edges: Vec<(Vec3, Vec3)>,
+    /// The mirrored side's edges, with symmetry on.
+    pub mirror_edges: Vec<(Vec3, Vec3)>,
 }
 
 impl EditState {
@@ -96,6 +98,46 @@ impl App {
             self.scene.objects[i].name,
             self.edit_mode.label()
         ));
+    }
+
+    /// Symmetry on an axis (through the object's middle, keeping the +
+    /// side), or off (both halves become real).
+    pub fn set_symmetry(&mut self, axis: Option<Axis>) {
+        if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
+            self.scene.selected = Some(0);
+        }
+        let Some(o) = self.scene.selected() else {
+            return self.warn("Select an object first (click it)");
+        };
+        if axis.is_none() && o.symmetry.is_none() {
+            return self.say("Symmetry is already off");
+        }
+        let mirror = axis.and_then(|a| {
+            let (lo, hi) = o.mesh.bounds()?;
+            let dir = [Vec3::X, Vec3::Y, Vec3::Z][a.index()];
+            Some(Mirror {
+                point: (lo + hi) / 2.0,
+                normal: dir,
+            })
+        });
+        self.scene.checkpoint();
+        if let Some(o) = self.scene.selected_mut() {
+            o.set_symmetry(mirror);
+        }
+        if let Some(e) = &mut self.edit {
+            e.sel.clear();
+        }
+        self.say(match axis {
+            Some(a) => format!(
+                "Symmetry across {a:?}: edit the + side, the other follows. Shift+X or symmetry off to stop"
+            ),
+            None => "Symmetry off: both halves are real now".into(),
+        });
+    }
+
+    pub fn toggle_symmetry(&mut self) {
+        let on = self.scene.selected().is_some_and(|o| o.symmetry.is_some());
+        self.set_symmetry(if on { None } else { Some(Axis::X) });
     }
 
     /// The model being edited, as it is now (not the preview).
@@ -288,6 +330,28 @@ impl App {
                 let all: BTreeSet<usize> = (0..p.faces.len()).collect();
                 edit::flip(p, &all)
             }),
+            (Command::Duplicate, Some(poly), Some(sel)) => {
+                if self.edit_done("Duplicated", edit::duplicate(&poly, &sel)) {
+                    if let Some(e) = &mut self.edit {
+                        e.before_extrude = Some(sel);
+                    }
+                    self.start_edit_transform(Kind::Move);
+                    if let Some(t) = &mut self.transform {
+                        t.undo_on_cancel = true;
+                    }
+                }
+            }
+            (Command::Mirror(axis), Some(poly), Some(sel)) => {
+                let axis = *axis;
+                self.edit_done(
+                    &format!("Mirrored across {axis:?}"),
+                    edit::mirror_points(&poly, &sel, axis.index()),
+                );
+            }
+            (Command::Symmetry(axis), ..) => {
+                let axis = *axis;
+                self.set_symmetry(axis);
+            }
             (Command::Delete, Some(poly), Some(sel)) => {
                 self.edit_done("Deleted", edit::delete(&poly, &sel));
             }
@@ -387,6 +451,7 @@ impl App {
                 if let Some(t) = &mut self.transform {
                     t.along = normal;
                     t.extrude = true;
+                    t.undo_on_cancel = true;
                 }
             }
             Err(e) => self.warn(e),
@@ -400,7 +465,8 @@ impl App {
         e.before_extrude = None;
         e.preview = None;
         let sel = e.sel.clone();
-        let out = edit::transform_points(&poly, &sel.point_set(&poly), m);
+        let sym = self.scene.objects[e.object].symmetry;
+        let out = moved(&poly, &sel.point_set(&poly), m, sym.as_ref());
         self.edit_done(text, Ok((out, sel)));
     }
 
@@ -410,7 +476,7 @@ impl App {
             return;
         };
         e.preview = None;
-        if t.extrude {
+        if t.undo_on_cancel {
             let before = e.before_extrude.take();
             self.scene.undo_discard();
             if let (Some(e), Some(sel)) = (self.edit.as_mut(), before) {
@@ -491,6 +557,7 @@ impl App {
         let (Some(poly), Some(e)) = (self.edit_poly(), self.edit.as_ref()) else {
             return;
         };
+        let sym = self.scene.objects[e.object].symmetry;
         let (key, make): ([f32; 16], Box<dyn Fn() -> Option<PolyMesh>>) =
             if let Some(inset) = &e.inset {
                 let amount = inset.amount;
@@ -508,7 +575,7 @@ impl App {
                 let poly = Arc::clone(&poly);
                 (
                     m.to_cols_array(),
-                    Box::new(move || Some(edit::transform_points(&poly, &points, m))),
+                    Box::new(move || Some(moved(&poly, &points, m, sym.as_ref()))),
                 )
             } else {
                 return;
@@ -519,7 +586,7 @@ impl App {
         let Some(out) = make() else {
             return;
         };
-        let mesh = out.triangulate();
+        let mesh = crate::scene::full_mesh(&out, sym.as_ref()).0;
         if let Some(e) = self.edit.as_mut() {
             e.preview = Some(Preview {
                 key,
@@ -578,7 +645,12 @@ impl App {
         let shift = Modifiers::SHIFT;
         let none = Modifiers::NONE;
         // Shift versions first: a plain key would take them too.
+        if pressed(shift, Key::X) {
+            self.toggle_symmetry();
+            return true;
+        }
         let shifted = [
+            (Key::D, Command::Duplicate),
             (Key::E, Command::Extrude(None)),
             (Key::I, Command::Inset(None)),
             (Key::M, Command::Merge),
@@ -676,6 +748,27 @@ impl App {
             (Elem::Point, false) => "W E R move  ·  Shift+M merge  ·  K knife (two points)  ·  Shift+F fill / make face  ·  X delete  ·  Tab done".into(),
         })
     }
+}
+
+/// Moves points; with symmetry, points on the mirror stay on it.
+pub fn moved(poly: &PolyMesh, points: &BTreeSet<u32>, m: Mat4, sym: Option<&Mirror>) -> PolyMesh {
+    let mut out = edit::transform_points(poly, points, m);
+    if let Some(s) = sym {
+        let eps = poly
+            .positions
+            .iter()
+            .fold(0f32, |a, p| a.max(p.abs().max_element()))
+            * 1e-5
+            + 1e-5;
+        for &v in points {
+            let i = v as usize;
+            if s.distance(poly.positions[i]).abs() <= eps {
+                let p = out.positions[i];
+                out.positions[i] = p - s.distance(p) * s.normal;
+            }
+        }
+    }
+    out
 }
 
 /// The middle of a set of corners' box.

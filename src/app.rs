@@ -57,6 +57,8 @@ pub struct App {
     /// Ctrl held during a transform: whole numbers.
     pub snap: bool,
     show_add: bool,
+    /// The array settings in the side panel.
+    array: (u32, Axis, f32, f32, f32),
     /// The last finished measurement: two points.
     pub measurement: Option<(Vec3, Vec3)>,
     pub scroll_mode: ScrollMode,
@@ -106,6 +108,7 @@ impl App {
             preview: (Mat4::IDENTITY, String::new()),
             snap: false,
             show_add: false,
+            array: (5, Axis::X, 20.0, 1.0, 0.0),
             measurement: None,
             scroll_mode: ScrollMode::Auto,
             renderer,
@@ -479,8 +482,76 @@ impl App {
             | Command::Subdivide(_)
             | Command::Smooth(_)
             | Command::Relax(_)
-            | Command::Flip => {}
+            | Command::Flip
+            | Command::Symmetry(_) => {}
+            Command::Duplicate => {
+                if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
+                    self.scene.selected = Some(0);
+                }
+                match self.scene.duplicate_selected() {
+                    Some(name) => {
+                        self.say(format!("Copied as {name}"));
+                        self.start_transform(Kind::Move);
+                        if let Some(t) = &mut self.transform {
+                            t.undo_on_cancel = true;
+                        }
+                    }
+                    None => self.warn("Select an object to duplicate first"),
+                }
+            }
+            Command::Mirror(axis) => {
+                let mut v = Vec3::ONE;
+                v[axis.index()] = -1.0;
+                let done = self.change_selected("mirror", |o| {
+                    let c = o
+                        .mesh
+                        .bounds()
+                        .map_or(Vec3::ZERO, |(lo, hi)| (lo + hi) / 2.0);
+                    o.transform(
+                        Mat4::from_translation(c)
+                            * Mat4::from_scale(v)
+                            * Mat4::from_translation(-c),
+                    );
+                });
+                if done {
+                    self.say(format!("Mirrored across {axis:?}"));
+                }
+            }
+            Command::Array {
+                count,
+                axis,
+                step,
+                scale,
+                turn,
+            } => self.make_array(count, axis, step, scale, turn),
         }
+    }
+
+    /// Copies of the selected object in a row; each is `scale` times the
+    /// one before (gaps too) and turned `turn` degrees more around Z.
+    fn make_array(&mut self, count: u32, axis: Axis, step: f32, scale: f32, turn: f32) {
+        if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
+            self.scene.selected = Some(0);
+        }
+        let Some((lo, hi)) = self.scene.selected().and_then(|o| o.mesh.bounds()) else {
+            return self.warn("Select an object to copy first");
+        };
+        let pivot = Vec3::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z);
+        let dir = [Vec3::X, Vec3::Y, Vec3::Z][axis.index()];
+        let mut offset = 0.0;
+        let changes: Vec<Mat4> = (1..count)
+            .map(|i| {
+                offset += step * scale.powi(i as i32 - 1);
+                Mat4::from_translation(dir * offset + pivot)
+                    * Mat4::from_rotation_z((turn * i as f32).to_radians())
+                    * Mat4::from_scale(Vec3::splat(scale.powi(i as i32)))
+                    * Mat4::from_translation(-pivot)
+            })
+            .collect();
+        self.scene.add_copies(&changes);
+        self.say(format!(
+            "{count} in a row, {step} mm apart along {axis:?}. Ctrl+Z takes them back"
+        ));
     }
 
     fn frame(&mut self) {
@@ -538,7 +609,7 @@ impl App {
         };
         let (m, text) = std::mem::replace(&mut self.preview, (Mat4::IDENTITY, String::new()));
         if m == Mat4::IDENTITY {
-            if t.extrude {
+            if t.undo_on_cancel && self.edit.is_some() {
                 // An extrude that went nowhere would leave faces inside.
                 self.cancel_edit_transform(&t);
                 return self.say("Extrude: nothing changed");
@@ -560,6 +631,9 @@ impl App {
 
     pub fn cancel_transform(&mut self) {
         if let Some(t) = self.transform.take() {
+            if t.undo_on_cancel && self.edit.is_none() {
+                self.scene.undo_discard();
+            }
             self.cancel_edit_transform(&t);
             self.say(format!("{} cancelled", t.label()));
         }
@@ -676,6 +750,13 @@ impl App {
         }
         if pressed(Modifiers::SHIFT, Key::R) {
             self.run(ctx, Command::Reference);
+        }
+        if pressed(Modifiers::SHIFT, Key::D) {
+            self.run(ctx, Command::Duplicate);
+            return;
+        }
+        if pressed(Modifiers::SHIFT, Key::X) {
+            self.toggle_symmetry();
         }
         for (key, kind) in [
             (Key::W, Kind::Move),
@@ -1050,6 +1131,9 @@ impl App {
         });
 
         ui.separator();
+        self.copies_panel(ui, &o);
+
+        ui.separator();
         ui.label(RichText::new("Fix the scale").strong());
         ui.horizontal_wrapped(|ui| {
             for (label, factor, tip) in [
@@ -1340,6 +1424,92 @@ impl App {
         }
     }
 
+    /// Duplicate, mirror, symmetry and arrays, for the selected object.
+    fn copies_panel(&mut self, ui: &mut egui::Ui, o: &crate::scene::Object) {
+        let ctx = ui.ctx().clone();
+        ui.label(RichText::new("Copies and mirrors").strong());
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Duplicate (Shift+D)").clicked() {
+                self.run(&ctx, Command::Duplicate);
+            }
+            ui.label("Mirror");
+            for axis in [Axis::X, Axis::Y, Axis::Z] {
+                if ui
+                    .button(format!("{axis:?}"))
+                    .on_hover_text(format!("Flip it across {axis:?}"))
+                    .clicked()
+                {
+                    self.run(&ctx, Command::Mirror(axis));
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Symmetry")
+                .on_hover_text("Model one half; the other side follows (Shift+X)");
+            let current = o.symmetry.map(|m| {
+                let n = m.normal.abs();
+                if n.x >= n.y && n.x >= n.z {
+                    Axis::X
+                } else if n.y >= n.z {
+                    Axis::Y
+                } else {
+                    Axis::Z
+                }
+            });
+            for axis in [Axis::X, Axis::Y, Axis::Z] {
+                if ui
+                    .selectable_label(current == Some(axis), format!("{axis:?}"))
+                    .clicked()
+                {
+                    self.run(&ctx, Command::Symmetry(Some(axis)));
+                }
+            }
+            if ui
+                .selectable_label(current.is_none(), "Off")
+                .on_hover_text("Make both halves real")
+                .clicked()
+                && current.is_some()
+            {
+                self.run(&ctx, Command::Symmetry(None));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let (count, axis, step, scale, turn) = &mut self.array;
+            ui.label("Array");
+            ui.add(egui::DragValue::new(count).range(2..=500).suffix(" in all"));
+            egui::ComboBox::from_id_salt("array-axis")
+                .selected_text(format!("{axis:?}"))
+                .width(36.0)
+                .show_ui(ui, |ui| {
+                    for a in [Axis::X, Axis::Y, Axis::Z] {
+                        ui.selectable_value(axis, a, format!("{a:?}"));
+                    }
+                });
+            ui.add(egui::DragValue::new(step).speed(0.5).suffix(" mm"));
+            ui.label("scale");
+            ui.add(egui::DragValue::new(scale).range(0.1..=2.0).speed(0.005));
+            ui.label("turn");
+            ui.add(egui::DragValue::new(turn).range(-180.0..=180.0).suffix("°"));
+        });
+        if ui
+            .button("Make array")
+            .on_hover_text("Or type: array 10 x 12 scale 0.95 turn 5")
+            .clicked()
+        {
+            let (count, axis, step, scale, turn) = self.array;
+            self.run(
+                &ctx,
+                Command::Array {
+                    count,
+                    axis,
+                    step,
+                    scale,
+                    turn,
+                },
+            );
+        }
+    }
+
     /// Edit mode's buttons: what to pick, and the tools.
     fn edit_toolbar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -1399,12 +1569,25 @@ impl App {
                 "Join two faces with a tube (Shift+B)",
                 Command::Bridge,
             ),
+            (
+                "Duplicate",
+                "Copy the faces and move them (Shift+D)",
+                Command::Duplicate,
+            ),
             ("Smooth", "Round it off (Shift+S)", Command::Smooth(1)),
             ("Delete", "Delete the selection (X)", Command::Delete),
         ] {
             if ui.button(text).on_hover_text(tip).clicked() {
                 self.run(&ctx, command);
             }
+        }
+        let sym = self.scene.selected().is_some_and(|o| o.symmetry.is_some());
+        if ui
+            .selectable_label(sym, "Symmetry")
+            .on_hover_text("Model one half across X; the other follows (Shift+X)")
+            .clicked()
+        {
+            self.toggle_symmetry();
         }
         ui.separator();
         if ui

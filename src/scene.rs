@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use glam::{Mat4, Vec3};
 
+use crate::edit::{self, Mirror};
 use crate::formats::Part;
 use crate::mesh::Mesh;
 use crate::poly::PolyMesh;
@@ -31,25 +32,29 @@ pub struct Object {
     pub visible: bool,
     /// Edges without exactly two faces; 0 means watertight.
     pub open_edges: usize,
+    /// Symmetry: `poly` is one half, and `mesh` is it plus its reflection.
+    pub symmetry: Option<Mirror>,
 }
 
 impl Object {
     pub fn new(name: String, poly: PolyMesh) -> Object {
-        let (mesh, face_of) = poly.triangulate_mapped();
-        Object {
+        let mut o = Object {
             name,
-            open_edges: mesh.open_edges(),
-            poly: Arc::new(poly),
-            mesh: Arc::new(mesh),
-            face_of: Arc::new(face_of),
-            mesh_id: next_mesh_id(),
+            open_edges: 0,
+            poly: Arc::new(PolyMesh::default()),
+            mesh: Arc::new(Mesh::default()),
+            face_of: Arc::new(Vec::new()),
+            mesh_id: 0,
             reference: false,
             visible: true,
-        }
+            symmetry: None,
+        };
+        o.set_poly(poly);
+        o
     }
 
     pub fn set_poly(&mut self, poly: PolyMesh) {
-        let (mesh, face_of) = poly.triangulate_mapped();
+        let (mesh, face_of) = full_mesh(&poly, self.symmetry.as_ref());
         self.open_edges = mesh.open_edges();
         self.poly = Arc::new(poly);
         self.mesh = Arc::new(mesh);
@@ -57,13 +62,54 @@ impl Object {
         self.mesh_id = next_mesh_id();
     }
 
+    /// Turns symmetry on (cutting away the far side) or, with `None`, off
+    /// (making the mirrored side real).
+    pub fn set_symmetry(&mut self, mirror: Option<Mirror>) {
+        let poly = match (self.symmetry, mirror) {
+            (Some(old), None) => edit::mirrored(&self.poly, &old).0,
+            (_, Some(m)) => {
+                let base = match self.symmetry {
+                    Some(old) => edit::mirrored(&self.poly, &old).0,
+                    None => (*self.poly).clone(),
+                };
+                edit::bisect(&base, &m)
+            }
+            (None, None) => return,
+        };
+        self.symmetry = mirror;
+        self.set_poly(poly);
+    }
+
     pub fn transform(&mut self, m: Mat4) {
+        self.symmetry = self.symmetry.map(|s| s.transform(m));
         let mut poly = (*self.poly).clone();
         poly.transform(m);
         // Moving and turning don't change which edges are open.
         let open = self.open_edges;
         self.set_poly(poly);
         self.open_edges = open;
+    }
+}
+
+/// The triangles to draw and export: the shape, and its mirror image
+/// with symmetry on. Also which face of `poly` each triangle shows.
+pub fn full_mesh(poly: &PolyMesh, symmetry: Option<&Mirror>) -> (Mesh, Vec<u32>) {
+    match symmetry {
+        None => poly.triangulate_mapped(),
+        Some(m) => {
+            let (whole, from) = edit::mirrored(poly, m);
+            let (mesh, face_of) = whole.triangulate_mapped();
+            let face_of = face_of.into_iter().map(|f| from[f as usize]).collect();
+            (mesh, face_of)
+        }
+    }
+}
+
+/// "Box 2" copies as "Box 3", not "Box 2 2".
+fn copy_base(name: &str) -> &str {
+    match name.rsplit_once(' ') {
+        Some((base, n)) if !base.is_empty() && n.parse::<u32>().is_ok() => base,
+        _ => name,
     }
 }
 
@@ -139,6 +185,34 @@ impl Scene {
         let name = self.unique_name(name);
         self.objects.push(Object::new(name, poly));
         self.selected = Some(self.objects.len() - 1);
+    }
+
+    /// Copies the selected object and selects the copy.
+    pub fn duplicate_selected(&mut self) -> Option<String> {
+        let o = self.selected()?.clone();
+        self.checkpoint();
+        let mut copy = o;
+        copy.name = self.unique_name(copy_base(&copy.name));
+        copy.mesh_id = next_mesh_id();
+        let name = copy.name.clone();
+        self.objects.push(copy);
+        self.selected = Some(self.objects.len() - 1);
+        Some(name)
+    }
+
+    /// Adds copies of the selected object, each changed by its matrix,
+    /// as one undo step.
+    pub fn add_copies(&mut self, changes: &[Mat4]) {
+        let Some(o) = self.selected().cloned() else {
+            return;
+        };
+        self.checkpoint();
+        for &m in changes {
+            let mut copy = o.clone();
+            copy.name = self.unique_name(copy_base(&o.name));
+            copy.transform(m);
+            self.objects.push(copy);
+        }
     }
 
     fn unique_name(&self, name: &str) -> String {
@@ -257,5 +331,40 @@ mod tests {
         let out = s.exportable();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "case");
+    }
+
+    #[test]
+    fn duplicates_and_copies() {
+        let mut s = Scene::default();
+        s.add("Box", crate::shapes::cuboid(Vec3::ONE));
+        assert_eq!(s.duplicate_selected().as_deref(), Some("Box 2"));
+        assert_ne!(s.objects[0].mesh_id, s.objects[1].mesh_id);
+        s.add_copies(&[Mat4::from_translation(Vec3::X * 3.0); 2]);
+        assert_eq!(s.objects.len(), 4);
+        assert_eq!(s.objects[3].name, "Box 4");
+        assert!(s.undo());
+        assert_eq!(s.objects.len(), 2);
+    }
+
+    #[test]
+    fn symmetry_keeps_the_shape_and_moves_with_it() {
+        let mut o = Object::new("Box".into(), crate::shapes::cuboid(Vec3::splat(10.0)));
+        o.set_symmetry(Some(Mirror {
+            point: Vec3::ZERO,
+            normal: Vec3::X,
+        }));
+        assert_eq!(o.open_edges, 0);
+        assert!((o.mesh.volume() - 1000.0).abs() < 1e-2);
+        assert!(o.poly.positions.iter().all(|p| p.x >= -1e-4));
+        // Faces on the far side pick as the face they mirror.
+        assert_eq!(o.face_of.len(), o.mesh.triangles.len());
+        assert!(o.face_of.iter().all(|&f| (f as usize) < o.poly.faces.len()));
+        o.transform(Mat4::from_translation(Vec3::X * 20.0));
+        let (lo, hi) = o.mesh.bounds().unwrap();
+        assert!((lo.x - 15.0).abs() < 1e-4 && (hi.x - 25.0).abs() < 1e-4);
+        o.set_symmetry(None);
+        assert!(o.symmetry.is_none());
+        assert_eq!(o.open_edges, 0);
+        assert!((o.mesh.volume() - 1000.0).abs() < 1e-2);
     }
 }

@@ -76,6 +76,8 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Shift+R", "make it a reference, or a part again"),
             ("H", "hide or show"),
             ("B", "put it on the floor, in the middle"),
+            ("Shift+D", "duplicate, then move the copy"),
+            ("Shift+X", "symmetry across X on or off"),
             ("Delete", "remove"),
             ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
         ],
@@ -97,6 +99,8 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Shift+F", "fill a hole, or make a face"),
             ("Shift+B", "bridge two faces: a hole through"),
             ("Shift+S", "smooth: round it off"),
+            ("Shift+D", "duplicate the selected faces, then move them"),
+            ("Shift+X", "symmetry: edit one half, the other follows"),
             ("X or Delete", "delete the selection"),
             ("Esc", "select nothing; again to finish"),
         ],
@@ -128,6 +132,14 @@ Edit mode works like Blender's: Tab in, pick points, edges or faces, \
 and change the shape. In edit mode 1 2 3 pick what to select, so use 7, \
 9 and 0 (or view front) to change the view. Every tool takes a typed \
 number too: Shift+E then 5 and Enter pulls faces out exactly 5 mm.
+
+Symmetry (Shift+X, or symmetry x): the object is cut down its middle and \
+you edit the + side; the other side follows, joined in the middle. \
+symmetry off makes both halves real again. mirror x just flips it.
+
+Copies in a row, e.g. the segments of an articulated dragon: array 12 \
+x 15 scale 0.95 makes 12 copies 15 mm apart along X, each 5% smaller \
+than the one before (also in the panel on the right).
 
 A hole through a part: select the top and bottom faces (Shift+click; 9 \
 shows the other side), inset them (Shift+I), then bridge (Shift+B).

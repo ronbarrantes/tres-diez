@@ -867,6 +867,187 @@ pub fn flip(poly: &PolyMesh, faces: &BTreeSet<usize>) -> PolyMesh {
     out
 }
 
+/// A mirror plane: symmetry modeling keeps one side and shows the other
+/// as its reflection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mirror {
+    pub point: Vec3,
+    /// Points to the side that's kept.
+    pub normal: Vec3,
+}
+
+impl Mirror {
+    pub fn distance(&self, p: Vec3) -> f32 {
+        (p - self.point).dot(self.normal)
+    }
+
+    pub fn reflect(&self, p: Vec3) -> Vec3 {
+        p - 2.0 * self.distance(p) * self.normal
+    }
+
+    /// Moves the plane with its object.
+    pub fn transform(&self, m: Mat4) -> Mirror {
+        let normal = m.inverse().transpose().transform_vector3(self.normal);
+        Mirror {
+            point: m.transform_point3(self.point),
+            normal: normal.try_normalize().unwrap_or(self.normal),
+        }
+    }
+
+    /// How close to the plane counts as on it.
+    fn tolerance(poly: &PolyMesh) -> f32 {
+        let (lo, hi) = poly.positions.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(lo, hi), &p| (lo.min(p), hi.max(p)),
+        );
+        ((hi - lo).max_element().max(0.0)) * 1e-5 + 1e-5
+    }
+}
+
+/// The whole shape from its half and a mirror: corners on the plane are
+/// shared, faces lying flat on the plane (inside) are dropped. Also gives
+/// which face of the half each face came from.
+pub fn mirrored(poly: &PolyMesh, m: &Mirror) -> (PolyMesh, Vec<u32>) {
+    let eps = Mirror::tolerance(poly);
+    let mut out = PolyMesh::default();
+    let mut on = vec![false; poly.positions.len()];
+    for (i, &p) in poly.positions.iter().enumerate() {
+        let d = m.distance(p);
+        on[i] = d.abs() <= eps;
+        out.positions.push(if on[i] { p - d * m.normal } else { p });
+    }
+    let other: Vec<u32> = (0..poly.positions.len())
+        .map(|i| {
+            if on[i] {
+                i as u32
+            } else {
+                out.positions.push(m.reflect(poly.positions[i]));
+                out.positions.len() as u32 - 1
+            }
+        })
+        .collect();
+    let mut from = Vec::with_capacity(poly.faces.len() * 2);
+    let kept: Vec<usize> = (0..poly.faces.len())
+        .filter(|&f| !poly.faces[f].iter().all(|&v| on[v as usize]))
+        .collect();
+    for &f in &kept {
+        out.faces.push(poly.faces[f].clone());
+        from.push(f as u32);
+    }
+    for &f in &kept {
+        out.faces.push(
+            poly.faces[f]
+                .iter()
+                .rev()
+                .map(|&v| other[v as usize])
+                .collect(),
+        );
+        from.push(f as u32);
+    }
+    (out, from)
+}
+
+/// Cuts along a plane and keeps the side the normal points to. The cut is
+/// left open (`fill` closes it). Corners already on the plane stay.
+pub fn bisect(poly: &PolyMesh, m: &Mirror) -> PolyMesh {
+    let eps = Mirror::tolerance(poly);
+    let d: Vec<f32> = poly
+        .positions
+        .iter()
+        .map(|&p| {
+            let d = m.distance(p);
+            if d.abs() <= eps {
+                0.0
+            } else {
+                d
+            }
+        })
+        .collect();
+    let mut out = poly.clone();
+    for (i, p) in out.positions.iter_mut().enumerate() {
+        if d[i] == 0.0 {
+            *p -= m.distance(*p) * m.normal;
+        }
+    }
+    let mut crossing: HashMap<Edge, u32> = HashMap::new();
+    let mut faces = Vec::with_capacity(poly.faces.len());
+    for f in &poly.faces {
+        if f.iter().all(|&v| d[v as usize] <= 0.0) {
+            continue;
+        }
+        let mut g = Vec::with_capacity(f.len() + 2);
+        for (a, b) in PolyMesh::face_edges(f) {
+            let (da, db) = (d[a as usize], d[b as usize]);
+            if da >= 0.0 {
+                g.push(a);
+            }
+            if (da > 0.0 && db < 0.0) || (da < 0.0 && db > 0.0) {
+                let v = *crossing.entry(edge(a, b)).or_insert_with(|| {
+                    let (pa, pb) = (poly.positions[a as usize], poly.positions[b as usize]);
+                    out.positions.push(pa.lerp(pb, da / (da - db)));
+                    out.positions.len() as u32 - 1
+                });
+                g.push(v);
+            }
+        }
+        if g.len() >= 3 {
+            faces.push(g);
+        }
+    }
+    out.faces = faces;
+    out.compact();
+    out
+}
+
+/// Copies the selected faces as a separate piece; the copy is selected.
+pub fn duplicate(poly: &PolyMesh, sel: &Selection) -> Done {
+    let faces = sel.face_set(poly);
+    if faces.is_empty() {
+        return Err("Select faces to duplicate".into());
+    }
+    let mut out = poly.clone();
+    let mut copy: HashMap<u32, u32> = HashMap::new();
+    let mut next = Selection::new(Elem::Face);
+    for &f in &faces {
+        let face = poly.faces[f]
+            .iter()
+            .map(|&v| {
+                *copy.entry(v).or_insert_with(|| {
+                    out.positions.push(poly.positions[v as usize]);
+                    out.positions.len() as u32 - 1
+                })
+            })
+            .collect();
+        out.faces.push(face);
+        next.faces.insert(out.faces.len() - 1);
+    }
+    next.set_mode(sel.mode, &out);
+    Ok((out, next))
+}
+
+/// Flips the selected points across their middle. Faces wholly inside
+/// the selection are turned round so they still face out.
+pub fn mirror_points(poly: &PolyMesh, sel: &Selection, axis: usize) -> Done {
+    let points = sel.point_set(poly);
+    if points.is_empty() {
+        return Err("Select something to mirror".into());
+    }
+    let ps: Vec<Vec3> = points.iter().map(|&v| poly.positions[v as usize]).collect();
+    let lo = ps.iter().fold(Vec3::splat(f32::MAX), |a, &p| a.min(p));
+    let hi = ps.iter().fold(Vec3::splat(f32::MIN), |a, &p| a.max(p));
+    let c = (lo + hi) / 2.0;
+    let mut scale = Vec3::ONE;
+    scale[axis] = -1.0;
+    let m = Mat4::from_translation(c) * Mat4::from_scale(scale) * Mat4::from_translation(-c);
+    let mut out = transform_points(poly, &points, m);
+    for f in &mut out.faces {
+        if f.iter().all(|v| points.contains(v)) {
+            f.reverse();
+        }
+    }
+    Ok((out, sel.clone()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1124,5 +1305,62 @@ mod tests {
         let all: BTreeSet<u32> = (0..p.positions.len() as u32).collect();
         let out = relax(&p, &all, 3);
         assert_eq!(out.positions, p.positions);
+    }
+
+    #[test]
+    fn half_a_box_mirrors_back_into_a_whole_one() {
+        let p = cuboid(Vec3::new(20.0, 10.0, 10.0));
+        let m = Mirror {
+            point: Vec3::ZERO,
+            normal: Vec3::X,
+        };
+        let half = bisect(&p, &m);
+        assert!(half.positions.iter().all(|p| p.x >= -1e-5));
+        assert!(half.triangulate().open_edges() > 0);
+        let (whole, from) = mirrored(&half, &m);
+        assert_eq!(from.len(), whole.faces.len());
+        check(&whole, 2000.0);
+        // Filling the cut instead makes a closed half.
+        let (closed, _) = fill(&half, &Selection::new(Elem::Face)).unwrap();
+        check(&closed, 1000.0);
+        // A cap on the plane is inside the whole, so it's dropped.
+        let (whole, _) = mirrored(&closed, &m);
+        check(&whole, 2000.0);
+    }
+
+    #[test]
+    fn bisecting_at_an_angle() {
+        let p = cuboid(Vec3::splat(10.0));
+        let m = Mirror {
+            point: Vec3::new(0.0, 0.0, 5.0),
+            normal: Vec3::new(1.0, 0.0, 1.0).normalize(),
+        };
+        let (closed, _) = fill(&bisect(&p, &m), &Selection::new(Elem::Face)).unwrap();
+        // A slanted plane through the middle keeps half.
+        check(&closed, 500.0);
+    }
+
+    #[test]
+    fn duplicating_and_mirroring_faces() {
+        let p = cuboid(Vec3::splat(10.0));
+        let all: Vec<usize> = (0..6).collect();
+        let (out, sel) = duplicate(&p, &faces(&p, &all)).unwrap();
+        assert_eq!(out.faces.len(), 12);
+        assert_eq!(out.positions.len(), 16);
+        assert_eq!(sel.faces.len(), 6);
+        let (flipped, _) = mirror_points(&out, &sel, 0).unwrap();
+        check(&flipped, 2000.0);
+    }
+
+    #[test]
+    fn mirror_planes_move_with_their_object() {
+        let m = Mirror {
+            point: Vec3::ZERO,
+            normal: Vec3::X,
+        };
+        let moved = m.transform(Mat4::from_translation(Vec3::X * 5.0));
+        assert!((moved.distance(Vec3::X * 5.0)).abs() < 1e-5);
+        let turned = m.transform(Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        assert!(turned.normal.abs_diff_eq(Vec3::Y, 1e-5));
     }
 }

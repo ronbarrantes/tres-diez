@@ -35,7 +35,7 @@ precision.
    extrude, inset, loop cut, knife, merge, weld, fill holes and make
    faces, bridge two faces (holes through), smooth and subdivide, relax,
    flip. Every tool takes a typed number.
-3. [ ] **Mirror and duplicate.**
+3. [x] **Mirror and duplicate** (v0.4).
    - Symmetry in edit mode: model one half and the other side follows,
      joined down the middle (for a face, a car, a segment).
    - Mirror an object across X, Y or Z.
