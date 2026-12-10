@@ -34,6 +34,7 @@ const MEASURE: [f32; 4] = [1.0, 0.86, 0.25, 1.0];
 struct Projector {
     rect: Rect,
     matrix: Mat4,
+    camera: crate::camera::Camera,
 }
 
 impl Projector {
@@ -54,6 +55,17 @@ impl Projector {
             (p.x - self.rect.left()) / self.rect.width() * 2.0 - 1.0,
             1.0 - (p.y - self.rect.top()) / self.rect.height() * 2.0,
         )
+    }
+}
+
+impl crate::transform::Screen for Projector {
+    fn to_screen(&self, p: Vec3) -> Option<Vec2> {
+        Projector::to_screen(self, p).map(|q| Vec2::new(q.x, q.y))
+    }
+
+    fn ray(&self, p: Vec2) -> (Vec3, Vec3) {
+        let aspect = self.rect.width() / self.rect.height().max(1.0);
+        self.camera.ray(self.to_ndc(Pos2::new(p.x, p.y)), aspect)
     }
 }
 
@@ -161,7 +173,29 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let proj = Projector {
         rect,
         matrix: projection * view,
+        camera: app.camera,
     };
+
+    // ----- Moving, turning, scaling -----
+    let pointer = response
+        .hover_pos()
+        .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+        .map(|p| Vec2::new(p.x, p.y));
+    let mut transforming = false;
+    if let Some(t) = app.transform.as_mut() {
+        transforming = true;
+        if t.start.is_none() {
+            t.start = pointer;
+        }
+        let t = t.clone();
+        app.preview = t.compute(pointer, &app.camera, &proj, rect.height(), app.snap);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+        if response.clicked() {
+            app.apply_transform();
+        } else if response.secondary_clicked() {
+            app.cancel_transform();
+        }
+    }
 
     // ----- Clicking -----
     let hover = if matches!(app.tool, Tool::Measure { .. }) {
@@ -172,7 +206,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         None
     };
-    if response.clicked() {
+    if response.clicked() && !transforming {
         if let Some(at) = response.interact_pointer_pos() {
             let picked = pick(app, &proj, aspect, at);
             match app.tool {
@@ -222,17 +256,43 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             (true, false) => REFERENCE,
             (true, true) => REFERENCE_SELECTED,
         };
+        let model = match &app.transform {
+            Some(_) if selected => app.preview.0,
+            _ => Mat4::IDENTITY,
+        };
         items.push(Item {
             id: o.mesh_id,
             mesh: Arc::clone(&o.mesh),
             color,
+            model,
         });
     }
-    let mut lines = bed_lines(app.printer.bed);
+    let mut lines = canvas_lines(app.canvas.size);
     if let Some(o) = app.scene.selected().filter(|o| o.visible) {
-        if let Some((lo, hi)) = o.mesh.bounds() {
+        if let (Some((lo, hi)), None) = (o.mesh.bounds(), &app.transform) {
             box_lines(&mut lines, lo, hi, [0.96, 0.64, 0.32, 0.45], false);
         }
+    }
+    // The locked axis, as a long line through the pivot.
+    if let Some(axis) = app
+        .transform
+        .as_ref()
+        .and_then(|t| Some((t.pivot, t.axis?)))
+    {
+        let (pivot, axis) = axis;
+        let dir = [Vec3::X, Vec3::Y, Vec3::Z][axis.index()];
+        let color = [
+            [0.9, 0.35, 0.35, 1.0],
+            [0.45, 0.8, 0.4, 1.0],
+            [0.4, 0.6, 0.95, 1.0],
+        ][axis.index()];
+        let reach = app.canvas.size.max_element() * 2.0;
+        lines.push(Line {
+            a: pivot - dir * reach,
+            b: pivot + dir * reach,
+            color,
+            on_top: false,
+        });
     }
     let pending = match app.tool {
         Tool::Measure { first: Some(a) } => hover.map(|b| (a, b)),
@@ -384,9 +444,9 @@ fn axis_gizmo(painter: &egui::Painter, app: &App, rect: Rect) {
     }
 }
 
-/// The printer's bed with a 10 mm grid, its build space, and the X and Y
-/// axes from the middle.
-fn bed_lines(bed: Vec3) -> Vec<Line> {
+/// The canvas: its floor with a 10 mm grid, its box, and the X and Y axes
+/// from the middle.
+fn canvas_lines(bed: Vec3) -> Vec<Line> {
     let mut lines = Vec::new();
     let (hx, hy) = (bed.x / 2.0, bed.y / 2.0);
     let minor = [0.24, 0.25, 0.28, 1.0];

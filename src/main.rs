@@ -8,8 +8,11 @@ mod commands;
 mod formats;
 mod help;
 mod mesh;
+mod poly;
 mod render;
 mod scene;
+mod shapes;
+mod transform;
 mod viewport;
 #[cfg(target_arch = "wasm32")]
 mod web;

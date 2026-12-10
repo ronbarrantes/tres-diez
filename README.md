@@ -4,8 +4,10 @@ A lightweight 3D modeler for 3D printing: precise like CAD, easy to drive
 from a laptop keyboard and trackpad, on Windows, Mac, Linux and in the
 browser. ("Tres D" sounds like 3D.)
 
-Right now it opens, measures and exports models. Modeling comes next: see
-the [roadmap](docs/ROADMAP.md) and the [vision](docs/VISION.md).
+Right now it has starting shapes, move / rotate / scale with exact
+numbers, measuring, and STL / 3MF / OBJ in and out. Editing shapes
+(extrude, cut, bevel, smooth) comes next: see the
+[roadmap](docs/ROADMAP.md) and the [vision](docs/VISION.md).
 
 ## Download
 
@@ -29,8 +31,33 @@ signed, so the first time:
 ## Use
 
 Sizes are in millimetres and Z is up, like on a 3D printer. The box in
-the view is the printer's build space (Tina2 Plus to start with; change
-it with `bed 100 120 100`).
+the view is the **canvas**. Set it to your printer's build size to see
+what fits: click **Canvas** at the top right, or type
+`canvas 100 120 100`.
+
+### Shapes
+
+- **Shift+A** (or **Add** at the top) adds a box, cylinder, sphere, cone,
+  plane or torus; press 1 to 6 or click one. It lands in the middle of
+  the floor.
+- For exact sizes, type it: `box 40 20 5` (width depth height),
+  `cylinder 10 20` (diameter height), `sphere 20`, `cone 20 30`,
+  `plane 40 40`, `torus 30 8` (outer and tube diameters). Round shapes
+  take a number of sides at the end, e.g. `cylinder 10 20 96`.
+
+### Move, rotate, scale
+
+Like Maya: **W** moves, **E** rotates, **R** scales the selected object
+(or use the buttons on the left).
+
+- It follows the pointer. Moves slide along the floor, so things keep
+  their height.
+- **X**, **Y** or **Z** locks it to an axis; press it again to free it.
+- Type a number for an exact amount: `W`, `X`, `30`, **Enter** moves 30 mm
+  along X. Rotate takes degrees (around Z unless you pick an axis), scale
+  a factor.
+- Hold **Ctrl** to snap: whole mm, 15° steps, tenths.
+- **Enter** or a click applies, **Esc** or a right-click cancels.
 
 ### Open and export
 
@@ -63,10 +90,11 @@ it with `bed 100 120 100`).
 - Click an object, or press **Tab** / **Shift+Tab**, to select it. The
   panel on the right shows its size, whether it's watertight (slicers
   need that), and its volume.
-- **R** makes it a **reference**: see-through, measurable, never exported.
-  Use one to build around something, like a drone to make a case for.
-- **H** hides it, **B** puts it on the bed, **Delete** removes it,
-  **Ctrl+Z** undoes.
+- **Shift+R** makes it a **reference**: see-through, measurable, never
+  exported. Use one to build around something, like a drone to make a
+  case for.
+- **H** hides it, **B** puts it on the floor in the middle, **Delete**
+  removes it, **Ctrl+Z** undoes.
 
 ### Measure
 
@@ -83,17 +111,18 @@ commands. **F1** lists them all.
 
 | Command | Does |
 | --- | --- |
+| `box 40 20 5`, `cylinder 10 20`... | adds a shape |
 | `size x 65` | scales evenly so it's 65 mm along X (or y, z) |
 | `scale 25.4` | scales by a factor (inches to mm) |
 | `fix 31.5` | scales so the last measurement is 31.5 mm |
 | `move 10 0 0`, `move z 5` | moves by mm |
 | `rotate x 90` | turns around an axis |
-| `drop` | puts it on the bed, centred |
+| `drop` | puts it on the floor, in the middle |
 | `ref`, `hide`, `delete` | same as R, H, Delete |
 | `select drone`, `rename case` | by name |
 | `export 3mf` | exports straight away |
 | `view top`, `frame`, `ortho` | views |
-| `bed 100 120 100` | the printer's build size |
+| `canvas 100 120 100` | the canvas size, e.g. your printer's |
 
 ## Build it yourself
 
