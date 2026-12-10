@@ -6,7 +6,8 @@ browser. ("Tres D" sounds like 3D.)
 
 Right now it has starting shapes, move / rotate / scale with exact
 numbers, an edit mode like Blender's (extrude, inset, loop cut, knife,
-merge, fill, bridge, smooth), measuring, and STL / 3MF / OBJ in and out.
+merge, fill, bridge, smooth), symmetry, duplicates and arrays,
+measuring, and STL / 3MF / OBJ in and out.
 Bevel and booleans come next: see the [roadmap](docs/ROADMAP.md) and the
 [vision](docs/VISION.md).
 
@@ -92,6 +93,21 @@ finishes. It works like Blender's.
   **0** or `view front`.
 - The status line warns if a change leaves the object not watertight.
 
+### Copies, mirrors and symmetry
+
+- **Shift+D** duplicates the selected object (or, in edit mode, the
+  selected faces) and starts moving the copy; **Esc** takes it back.
+- **Symmetry** (**Shift+X**, `symmetry x`, or the panel on the right): the
+  object is cut down its middle and you edit the + side; the other side
+  follows, joined in the middle. Good for faces, cars, anything
+  symmetric. `symmetry off` makes both halves real.
+- `mirror x` (or the Mirror buttons) flips the object, or the selection,
+  across its middle.
+- **Array**: copies in a row. `array 12 x 15 scale 0.95 turn 5` makes 12
+  in all, 15 mm apart along X, each 5% smaller and turned 5° more than
+  the one before; e.g. the segments of an articulated dragon. The panel
+  on the right has the same settings.
+
 ### Open and export
 
 - **Ctrl+O** (Cmd+O on a Mac) opens STL, 3MF or OBJ files, or drop them
@@ -157,6 +173,7 @@ commands. **F1** lists them all.
 | `view top`, `frame`, `ortho` | views |
 | `canvas 100 120 100` | the canvas size, e.g. your printer's |
 | `edit`, `extrude 5`, `inset 2`, `cut 2`... | edit mode and its tools (above) |
+| `duplicate`, `mirror x`, `symmetry x`, `array 10 x 12` | copies and mirrors (above) |
 
 ## Build it yourself
 

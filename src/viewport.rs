@@ -34,6 +34,7 @@ const REFERENCE: [f32; 4] = [0.42, 0.78, 0.92, 0.28];
 const REFERENCE_SELECTED: [f32; 4] = [0.96, 0.7, 0.4, 0.38];
 const MEASURE: [f32; 4] = [1.0, 0.86, 0.25, 1.0];
 const WIRE: [f32; 4] = [0.1, 0.11, 0.13, 1.0];
+const MIRROR_WIRE: [f32; 4] = [0.35, 0.37, 0.42, 1.0];
 const PICKED: [f32; 4] = [1.0, 0.55, 0.15, 1.0];
 const PICKED_FACE: [f32; 4] = [0.98, 0.7, 0.42, 1.0];
 /// Above this many corners × triangles, hidden corners aren't worked out
@@ -763,6 +764,7 @@ fn edit_drawing(app: &mut App, items: &mut Vec<Item>, lines: &mut Vec<Line>) {
     let Some(e) = app.edit.as_mut() else {
         return;
     };
+    let sym = app.scene.objects[e.object].symmetry;
     let fresh = e
         .drawn
         .as_ref()
@@ -784,6 +786,11 @@ fn edit_drawing(app: &mut App, items: &mut Vec<Item>, lines: &mut Vec<Line>) {
             faces: Arc::new(overlay.triangulate()),
             faces_id: crate::scene::next_mesh_id(),
             edges: all.iter().map(|&(a, b)| (at(a), at(b))).collect(),
+            mirror_edges: sym.map_or(Vec::new(), |m| {
+                all.iter()
+                    .map(|&(a, b)| (m.reflect(at(a)), m.reflect(at(b))))
+                    .collect()
+            }),
             selected_edges: picked
                 .iter()
                 .filter(|e| all.contains(e))
@@ -815,6 +822,14 @@ fn edit_drawing(app: &mut App, items: &mut Vec<Item>, lines: &mut Vec<Line>) {
             a,
             b,
             color: WIRE,
+            on_top: false,
+        });
+    }
+    for &(a, b) in &d.mirror_edges {
+        lines.push(Line {
+            a,
+            b,
+            color: MIRROR_WIRE,
             on_top: false,
         });
     }

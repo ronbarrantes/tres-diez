@@ -76,6 +76,21 @@ pub enum Command {
     /// Even out the selected points.
     Relax(u32),
     Flip,
+    /// Copy the selected object, or the selected faces, and move the copy.
+    Duplicate,
+    /// Flip the selected object (or selection) across its middle.
+    Mirror(Axis),
+    /// Model one half; the other follows. `None` makes both halves real.
+    Symmetry(Option<Axis>),
+    /// Copies in a row: how many in all, along which axis, how far apart
+    /// (mm), each scaled by a factor and turned (degrees, around Z).
+    Array {
+        count: u32,
+        axis: Axis,
+        step: f32,
+        scale: f32,
+        turn: f32,
+    },
     Undo,
     Redo,
     Help,
@@ -160,6 +175,22 @@ pub const LIST: &[(&str, &str)] = &[
     ),
     ("relax [3]", "even out the selected points"),
     ("flip", "turn the selected faces (or object) inside out"),
+    (
+        "duplicate",
+        "copy the object or selected faces, then move it (Shift+D)",
+    ),
+    (
+        "mirror x",
+        "flip the object (or selection) across its middle",
+    ),
+    (
+        "symmetry x",
+        "model one half, the other follows (symmetry off: make it real)",
+    ),
+    (
+        "array 10 x 12",
+        "10 copies in a row, 12 mm apart along X [scale 0.95] [turn 10]",
+    ),
     ("undo / redo", "Ctrl+Z / Ctrl+Shift+Z"),
     ("help", "show keys and commands (F1)"),
 ];
@@ -329,6 +360,55 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "smooth" => Command::Smooth(count(1, 4)?),
         "relax" => Command::Relax(count(1, 100)?),
         "flip" => Command::Flip,
+        "duplicate" | "dup" | "copy" => Command::Duplicate,
+        "mirror" => {
+            let [a] = rest.as_slice() else {
+                return Err("mirror needs an axis: mirror x".into());
+            };
+            Command::Mirror(Axis::parse(a).ok_or("mirror needs an axis: x, y or z")?)
+        }
+        "symmetry" | "sym" => match rest.as_slice() {
+            ["off" | "apply" | "none"] => Command::Symmetry(None),
+            [a] => Command::Symmetry(Some(
+                Axis::parse(a).ok_or("symmetry needs an axis (x, y, z) or off")?,
+            )),
+            [] => Command::Symmetry(Some(Axis::X)),
+            _ => return Err("symmetry takes an axis or off: symmetry x".into()),
+        },
+        "array" => {
+            let usage = || "Try: array 10 x 12, then optionally scale 0.95 and turn 10".to_string();
+            let [n, a, step, more @ ..] = rest.as_slice() else {
+                return Err(usage());
+            };
+            let num = |w: &str| {
+                w.trim_end_matches("mm")
+                    .trim_end_matches('°')
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(usage)
+            };
+            let count = num(n)?;
+            if count.fract() != 0.0 || !(2.0..=500.0).contains(&count) {
+                return Err("array makes 2 to 500 copies in all".into());
+            }
+            let axis = Axis::parse(a).ok_or_else(usage)?;
+            let (mut scale, mut turn) = (1.0, 0.0);
+            for pair in more.chunks(2) {
+                match pair {
+                    ["scale", v] => scale = positive(num(v)?)?,
+                    ["turn" | "rotate", v] => turn = num(v)?,
+                    _ => return Err(usage()),
+                }
+            }
+            Command::Array {
+                count: count as u32,
+                axis,
+                step: num(step)?,
+                scale,
+                turn,
+            }
+        }
         "undo" | "u" => Command::Undo,
         "redo" => Command::Redo,
         "help" | "?" => Command::Help,
@@ -448,6 +528,21 @@ mod tests {
         assert_eq!(parse("smooth 2"), Ok(Command::Smooth(2)));
         assert!(parse("smooth 9").is_err());
         assert_eq!(parse("edit"), Ok(Command::Edit));
+        assert_eq!(parse("mirror y"), Ok(Command::Mirror(Axis::Y)));
+        assert_eq!(parse("symmetry x"), Ok(Command::Symmetry(Some(Axis::X))));
+        assert_eq!(parse("symmetry off"), Ok(Command::Symmetry(None)));
+        assert_eq!(
+            parse("array 10 x 12 scale 0.95 turn 5"),
+            Ok(Command::Array {
+                count: 10,
+                axis: Axis::X,
+                step: 12.0,
+                scale: 0.95,
+                turn: 5.0
+            })
+        );
+        assert!(parse("array 1 x 12").is_err());
+        assert!(parse("array 5 x 12 scale").is_err());
     }
 
     #[test]

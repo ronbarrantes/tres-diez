@@ -40,6 +40,9 @@ pub struct Transform {
     /// It's the second half of an extrude: cancelling takes the extrude
     /// back too.
     pub extrude: bool,
+    /// Cancelling also takes back what started it (an extrude or a
+    /// duplicate).
+    pub undo_on_cancel: bool,
 }
 
 /// Turns world points into screen points and back, for working out drags.
@@ -82,6 +85,7 @@ impl Transform {
             pivot,
             along: None,
             extrude: false,
+            undo_on_cancel: false,
         }
     }
 
