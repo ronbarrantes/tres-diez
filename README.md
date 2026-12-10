@@ -5,11 +5,11 @@ from a laptop keyboard and trackpad, on Windows, Mac, Linux and in the
 browser. ("Tres D" sounds like 3D.)
 
 Right now it has starting shapes, move / rotate / scale with exact
-numbers, an edit mode like Blender's (extrude, inset, loop cut, knife,
-merge, fill, bridge, smooth), symmetry, duplicates and arrays,
-measuring, and STL / 3MF / OBJ in and out.
-Bevel and booleans come next: see the [roadmap](docs/ROADMAP.md) and the
-[vision](docs/VISION.md).
+numbers, an edit mode like Blender's (extrude, inset, bevel, loop cut,
+knife, merge, fill, bridge, smooth, walls), symmetry, duplicates and
+arrays, joining and cutting solids, cutting in two, measuring, saving
+scenes, and STL / 3MF / OBJ in and out. Print checks come next: see the
+[roadmap](docs/ROADMAP.md) and the [vision](docs/VISION.md).
 
 ## Download
 
@@ -67,7 +67,9 @@ finishes. It works like Blender's.
 
 - **1**, **2**, **3** pick what clicks select: points, edges or faces.
   **Shift+click** adds or removes, **A** selects all or nothing, **B**
-  then a drag selects everything in a box.
+  then a drag selects everything in a box. **Double-click** (or
+  **Alt+click**) an edge selects its whole loop, or a face the ring of
+  faces around; **]** and **[** grow and shrink the selection.
 - **W**, **E**, **R** move, rotate and scale the selection, with axis
   locks and typed numbers as above.
 - The tools, also on the left and in the **Edit** menu. Each takes a
@@ -77,6 +79,7 @@ finishes. It works like Blender's.
 | --- | --- | --- |
 | Shift+E | extrude | pulls faces out (or edges into new faces); type how far |
 | Shift+I | inset | shrinks faces into themselves, with a ring around |
+| Ctrl+B | bevel | rounds or chamfers the selected edges; drag or type the width, Up / Down for more steps round |
 | L | loop cut | cuts all the way round across the selected edge; `cut 3` makes 3 |
 | K | knife | cuts a face between two points, or through two edges' middles |
 | Shift+M | merge | merges points into one |
@@ -85,6 +88,17 @@ finishes. It works like Blender's.
 | Shift+S | smooth | rounds the whole object off (`subdivide` keeps the shape) |
 | X | delete | deletes the selection |
 
+- `bevel 1 4` bevels the selected edges 1 mm, rounded in 4 steps; outside
+  edit mode `bevel 1` does every sharp edge, and `round 1` rounds them
+  smoothly. Corners where bevelled edges meet get a cap.
+- **Walls** (`shell 1.6`): hollows it into 1.6 mm walls, like a case.
+  The selected faces become the opening; with none selected (or outside
+  edit mode) it's a closed hollow part.
+- **Exact positions**: the panel on the right shows where the selection
+  (or the object) is; drag or click a number to type. `at z 0` puts the
+  selected points flat at height 0, `at 10 0 5` puts their middle there.
+  While moving with **W**, hold **Shift** to snap onto the nearest corner
+  of other geometry.
 - `weld 0.01` merges points closer than 0.01 mm, `relax` evens out the
   selected points, `flip` turns faces inside out. `fill`, `smooth`,
   `subdivide`, `weld` and `flip` also work on a whole object outside edit
@@ -107,6 +121,23 @@ finishes. It works like Blender's.
   in all, 15 mm apart along X, each 5% smaller and turned 5° more than
   the one before; e.g. the segments of an articulated dragon. The panel
   on the right has the same settings.
+
+### Join, subtract, split
+
+Like Tinkercad or Blender's booleans, for solid (watertight) parts:
+
+- `join Cylinder` makes the selected object and Cylinder one part.
+- `subtract Cylinder` cuts Cylinder out of the selected object: holes,
+  pockets, a slot for a keyring.
+- `overlap Cylinder` keeps only where they overlap.
+- `split z 5` cuts the selected object in two at z 5 (no number: through
+  its middle), both halves closed: e.g. a case and its lid.
+
+The other object is used up (**Ctrl+Z** brings it back; **Shift+D** first
+to keep a copy). The panel on the right has the same, under **Combine and
+split**. Where shapes only just touch at odd angles the result can,
+rarely, come out with a crack a few microns wide: the panel then says
+it's not watertight, and `fill` closes it.
 
 ### Save, open and export
 
@@ -183,6 +214,9 @@ commands. **F1** lists them all.
 | `view top`, `frame`, `ortho` | views |
 | `canvas 100 120 100` | the canvas size, e.g. your printer's |
 | `edit`, `extrude 5`, `inset 2`, `cut 2`... | edit mode and its tools (above) |
+| `bevel 1 4`, `round 1` | rounded or chamfered edges (above) |
+| `join`, `subtract`, `overlap`, `split z 5` | combine solids, cut in two (above) |
+| `shell 1.6`, `at z 0`, `loop`, `grow`, `shrink` | walls, exact positions, selecting (above) |
 | `duplicate`, `mirror x`, `symmetry x`, `array 10 x 12` | copies and mirrors (above) |
 
 ## Build it yourself

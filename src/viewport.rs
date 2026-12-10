@@ -13,6 +13,7 @@ use crate::edit_mode::Drawn;
 use crate::mesh::Mesh;
 use crate::poly::PolyMesh;
 use crate::render::{Frame, Item, Line};
+use crate::transform::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
@@ -211,13 +212,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.cancel_inset();
         }
     }
-    if let Some(t) = app.transform.as_mut() {
+    if app.transform.is_some() {
         transforming = true;
-        if t.start.is_none() {
-            t.start = pointer;
+        if app.transform.as_ref().is_some_and(|t| t.start.is_none()) {
+            let anchor = pointer.and_then(|p| grab_point(app, &proj, p));
+            if let Some(t) = app.transform.as_mut() {
+                t.start = pointer;
+                t.anchor = anchor;
+            }
         }
-        let t = t.clone();
+        let t = app.transform.clone().unwrap();
         app.preview = t.compute(pointer, &app.camera, &proj, rect.height(), app.snap);
+        let shift = ui.input(|i| i.modifiers.shift);
+        if let (true, Kind::Move, Some(anchor), Some(p)) = (shift, t.kind, t.anchor, pointer) {
+            if let Some(target) = snap_point(app, &proj, Pos2::new(p.x, p.y)) {
+                let d = target - anchor;
+                app.preview = (
+                    Mat4::from_translation(d),
+                    format!(
+                        "Move onto a point: x {:.2}, y {:.2}, z {:.2} mm",
+                        d.x, d.y, d.z
+                    ),
+                );
+            }
+        }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
         if response.clicked() {
             app.apply_transform();
@@ -279,7 +297,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         None
     };
-    if response.clicked() && editing {
+    let alt = ui.input(|i| i.modifiers.alt);
+    if editing && (response.double_clicked() || (response.clicked() && alt)) {
+        let add = ui.input(|i| i.modifiers.shift);
+        if let Some(at) = response.interact_pointer_pos() {
+            let picked = loop_at(app, &proj, at);
+            if let Some(e) = &mut app.edit {
+                if !add {
+                    e.sel.clear();
+                }
+                match picked {
+                    Some(crate::edit_mode::Picked::Edges(x)) => e.sel.edges.extend(x),
+                    Some(crate::edit_mode::Picked::Faces(x)) => e.sel.faces.extend(x),
+                    None => {}
+                }
+                let n = e.sel.count();
+                let what = e.sel.mode.label();
+                app.say(format!("Loop: {n} {what} selected"));
+            }
+        }
+    } else if response.clicked() && editing {
         let add = ui.input(|i| i.modifiers.shift);
         let pick = response
             .interact_pointer_pos()
@@ -895,5 +932,89 @@ fn edit_marks(app: &App, proj: &Projector, painter: &egui::Painter) {
             }
         }
         None => {}
+    }
+}
+
+/// The moving corner nearest the pointer when a move starts: the one that
+/// Shift snaps onto other corners.
+fn grab_point(app: &App, proj: &Projector, at: Vec2) -> Option<Vec3> {
+    let at = Pos2::new(at.x, at.y);
+    let candidates: Vec<Vec3> = match &app.edit {
+        Some(e) => {
+            let poly = &app.scene.objects.get(e.object)?.poly;
+            e.sel
+                .point_set(poly)
+                .iter()
+                .map(|&v| poly.positions[v as usize])
+                .collect()
+        }
+        None => app.scene.selected()?.mesh.positions.clone(),
+    };
+    candidates
+        .into_iter()
+        .filter_map(|p| Some((p, proj.to_screen(p)?.distance(at))))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(p, _)| p)
+}
+
+/// A corner of something else near the pointer, to snap onto.
+fn snap_point(app: &App, proj: &Projector, at: Pos2) -> Option<Vec3> {
+    let moving_object = app.scene.selected;
+    let mut best: Option<(Vec3, f32)> = None;
+    for (i, o) in app.scene.objects.iter().enumerate() {
+        if !o.visible {
+            continue;
+        }
+        let skip: std::collections::BTreeSet<u32> = match &app.edit {
+            Some(e) if e.object == i => e.sel.point_set(&o.poly),
+            None if moving_object == Some(i) => continue,
+            _ => Default::default(),
+        };
+        for (v, &p) in o.mesh.positions.iter().enumerate() {
+            if skip.contains(&(v as u32)) {
+                continue;
+            }
+            let Some(s) = proj.to_screen(p) else { continue };
+            let d = s.distance(at);
+            if d <= SNAP && best.is_none_or(|(_, b)| d < b) {
+                best = Some((p, d));
+            }
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+/// The loop under the pointer: the edge loop through an edge, or the ring
+/// of faces across the face's edge nearest the pointer.
+fn loop_at(app: &App, proj: &Projector, at: Pos2) -> Option<crate::edit_mode::Picked> {
+    let e = app.edit.as_ref()?;
+    let poly = &app.scene.objects.get(e.object)?.poly;
+    match edit_pick(app, proj, at)? {
+        Pick::Edge(x) => Some(crate::edit_mode::Picked::Edges(crate::edit::edge_loop(
+            poly, x,
+        ))),
+        Pick::Point(_) => None,
+        Pick::Face(f) => {
+            let face = &poly.faces[f];
+            let near = PolyMesh::face_edges(face).min_by(|&(a, b), &(c, d)| {
+                let dist = |a: u32, b: u32| {
+                    let (Some(sa), Some(sb)) = (
+                        proj.to_screen(poly.positions[a as usize]),
+                        proj.to_screen(poly.positions[b as usize]),
+                    ) else {
+                        return f32::MAX;
+                    };
+                    let along = sb - sa;
+                    let t = ((at - sa).dot(along) / along.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                    (sa + along * t).distance(at)
+                };
+                dist(a, b).total_cmp(&dist(c, d))
+            })?;
+            // Like Blender: the ring of faces across the nearest edge.
+            let across = crate::poly::edge(near.0, near.1);
+            let mut ring = crate::edit::face_loop(poly, across);
+            ring.insert(f);
+            Some(crate::edit_mode::Picked::Faces(ring))
+        }
     }
 }

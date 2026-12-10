@@ -51,6 +51,12 @@ pub enum Command {
     Hide,
     Delete,
     Select(String),
+    /// Join, subtract or overlap the selected object with another one (by
+    /// name; empty: the only other part). The other one is used up.
+    Combine(crate::boolean::Op, String),
+    /// Cut the selected object in two across an axis, at a position
+    /// (none: through its middle). Both halves are closed.
+    Split(Axis, Option<f32>),
     Rename(String),
     Canvas([f32; 3]),
     /// Edit mode: points, edges and faces (Tab).
@@ -61,6 +67,9 @@ pub enum Command {
     Extrude(Option<f32>),
     /// Shrink the selected faces into themselves, with a ring around.
     Inset(Option<f32>),
+    /// Bevel the selected edges (or every sharp edge): width in mm, and
+    /// how many steps round. No width: with the pointer.
+    Bevel(Option<f32>, u32),
     /// Loop cut across the selected edge, this many times.
     LoopCut(u32),
     Knife,
@@ -91,6 +100,14 @@ pub enum Command {
         scale: f32,
         turn: f32,
     },
+    /// Walls this thick (mm), inward; negative goes outward.
+    Shell(f32),
+    /// Put things exactly: x, y and/or z.
+    At([Option<f32>; 3]),
+    /// Select whole loops through the selected edges or faces.
+    Loop,
+    /// Select one step further out, or in.
+    Grow(bool),
     /// Save the scene; `true` asks where (save as).
     Save(bool),
     /// Start again with an empty scene.
@@ -171,10 +188,47 @@ pub const LIST: &[(&str, &str)] = &[
         "inset 2",
         "shrink the selected faces 2 mm into themselves (Shift+I)",
     ),
+    (
+        "bevel 1 [4]",
+        "bevel the selected edges 1 mm, rounded in 4 steps (Ctrl+B); outside edit mode, every sharp edge",
+    ),
+    ("round 2", "same as bevel 2 6: a smooth round"),
+    (
+        "join Cylinder",
+        "join the selected object and Cylinder into one",
+    ),
+    (
+        "subtract Cylinder",
+        "cut Cylinder out of the selected object (a hole, a pocket)",
+    ),
+    (
+        "overlap Cylinder",
+        "keep only where the selected object and Cylinder overlap",
+    ),
+    (
+        "split z 5",
+        "cut the selected object in two at z 5, both halves closed (no number: the middle)",
+    ),
     ("cut [2]", "loop cut across the selected edge, 2 times (L)"),
     ("knife", "cut a face between two points or edges (K)"),
     ("merge", "merge the selected points into one (Shift+M)"),
     ("weld 0.01", "merge points closer than 0.01 mm"),
+    (
+        "shell 1.6",
+        "walls 1.6 mm thick, inward; selected faces become the opening",
+    ),
+    (
+        "at z 0",
+        "put it there: the selected points, or the object's middle (z: bottom)",
+    ),
+    (
+        "loop",
+        "edit mode: select whole loops (or double-click an edge)",
+    ),
+    (
+        "grow / shrink",
+        "edit mode: select a step further out or in (] [)",
+    ),
     (
         "fill",
         "fill holes, or make a face through 3+ points (Shift+F)",
@@ -217,6 +271,13 @@ pub fn parse(line: &str) -> Result<Command, String> {
         return Err("Type a command, e.g. help".into());
     };
     let rest: Vec<&str> = words.collect();
+    let number = |w: &str| -> Result<f32, String> {
+        w.trim_end_matches("mm")
+            .parse::<f32>()
+            .ok()
+            .filter(|n| n.is_finite())
+            .ok_or_else(|| format!("'{w}' isn't a number"))
+    };
     let numbers = || -> Result<Vec<f32>, String> {
         rest.iter()
             .map(|w| {
@@ -338,6 +399,20 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "ref" | "reference" => Command::Reference,
         "hide" | "show" => Command::Hide,
         "delete" | "del" | "remove" | "rm" => Command::Delete,
+        "join" | "union" | "merge-with" => Command::Combine(crate::boolean::Op::Join, text()),
+        "subtract" | "minus" | "difference" | "carve" | "drill" => {
+            Command::Combine(crate::boolean::Op::Cut, text())
+        }
+        "overlap" | "intersect" | "common" => Command::Combine(crate::boolean::Op::Overlap, text()),
+        "split" | "halve" | "slice" => match rest.as_slice() {
+            [] => Command::Split(Axis::Z, None),
+            [a] if Axis::parse(a).is_some() => Command::Split(Axis::parse(a).unwrap(), None),
+            [n] => Command::Split(Axis::Z, Some(number(n)?)),
+            [a, n] if Axis::parse(a).is_some() => {
+                Command::Split(Axis::parse(a).unwrap(), Some(number(n)?))
+            }
+            _ => return Err("split takes an axis and where, e.g. split z 5".into()),
+        },
         "select" | "sel" => {
             let name = text();
             if name.is_empty() {
@@ -364,7 +439,44 @@ pub fn parse(line: &str) -> Result<Command, String> {
             [n] => Command::Inset(Some(positive(*n)?)),
             _ => return Err("inset takes one number: how far in, in mm".into()),
         },
-        "cut" | "loopcut" | "loop" => Command::LoopCut(count(1, 64)?),
+        "bevel" | "chamfer" | "fillet" | "round" => {
+            let steps = if verb == "round" || verb == "fillet" {
+                6
+            } else {
+                1
+            };
+            match numbers()?.as_slice() {
+                [] => Command::Bevel(None, steps),
+                [w] => Command::Bevel(Some(positive(*w)?), steps),
+                [w, n] if n.fract() == 0.0 && (1.0..=32.0).contains(n) => {
+                    Command::Bevel(Some(positive(*w)?), *n as u32)
+                }
+                _ => return Err("bevel takes a width in mm, then how many steps (1 to 32)".into()),
+            }
+        }
+        "cut" | "loopcut" => Command::LoopCut(count(1, 64)?),
+        "loop" | "loops" => Command::Loop,
+        "grow" | "more" => Command::Grow(true),
+        "shrink" | "less" => Command::Grow(false),
+        "shell" | "solidify" | "hollow" | "walls" => {
+            let n = one("the wall thickness in mm, e.g. shell 1.6")?;
+            if n == 0.0 {
+                return Err("The walls need some thickness".into());
+            }
+            Command::Shell(n)
+        }
+        "at" | "place" | "put" => {
+            if let Ok((axis, n)) = axis_and_number("at z 0") {
+                let mut at = [None; 3];
+                at[axis.index()] = Some(n);
+                Command::At(at)
+            } else {
+                match numbers()?.as_slice() {
+                    [x, y, z] => Command::At([Some(*x), Some(*y), Some(*z)]),
+                    _ => return Err("at needs x y z, or an axis: at 10 0 0, at z 0".into()),
+                }
+            }
+        }
         "knife" | "connect" | "k" => Command::Knife,
         "merge" => Command::Merge,
         "weld" => match numbers()?.as_slice() {
@@ -560,6 +672,27 @@ mod tests {
             })
         );
         assert!(parse("array 1 x 12").is_err());
+        assert_eq!(parse("shell 1.6"), Ok(Command::Shell(1.6)));
+        assert_eq!(parse("bevel 1"), Ok(Command::Bevel(Some(1.0), 1)));
+        assert_eq!(parse("bevel 0.5 4"), Ok(Command::Bevel(Some(0.5), 4)));
+        assert_eq!(parse("round 2"), Ok(Command::Bevel(Some(2.0), 6)));
+        use crate::boolean::Op;
+        assert_eq!(
+            parse("subtract Cylinder 2"),
+            Ok(Command::Combine(Op::Cut, "Cylinder 2".into()))
+        );
+        assert_eq!(parse("join"), Ok(Command::Combine(Op::Join, String::new())));
+        assert_eq!(parse("split"), Ok(Command::Split(Axis::Z, None)));
+        assert_eq!(parse("split x 2.5"), Ok(Command::Split(Axis::X, Some(2.5))));
+        assert_eq!(parse("split 4"), Ok(Command::Split(Axis::Z, Some(4.0))));
+        assert_eq!(parse("bevel"), Ok(Command::Bevel(None, 1)));
+        assert!(parse("bevel 1 0").is_err());
+        assert_eq!(parse("at z 0"), Ok(Command::At([None, None, Some(0.0)])));
+        assert_eq!(
+            parse("at 1 2 3"),
+            Ok(Command::At([Some(1.0), Some(2.0), Some(3.0)]))
+        );
+        assert_eq!(parse("loop"), Ok(Command::Loop));
         assert!(parse("array 5 x 12 scale").is_err());
     }
 

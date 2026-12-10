@@ -80,9 +80,19 @@ impl PolyMesh {
             })
             .collect();
         let m = pts.len();
+        let emit = |tris: Vec<[usize; 3]>, out: &mut Vec<[u32; 3]>| {
+            out.extend(tris.iter().map(|t| t.map(|i| f[i])));
+        };
         let turn = |a: usize, b: usize, c: usize| (pts[b] - pts[a]).perp_dot(pts[c] - pts[b]);
-        if (0..m).all(|k| turn((k + m - 1) % m, k, (k + 1) % m) >= 0.0) {
-            return fan(out);
+        // A real corner, not a point along a straight edge (cutting an
+        // ear there would lay a triangle along the edge).
+        let corner_at = |a: usize, b: usize, c: usize| {
+            turn(a, b, c) > 1e-6 * (pts[b] - pts[a]).length() * (pts[c] - pts[b]).length()
+        };
+        let mut tris: Vec<[usize; 3]> = Vec::with_capacity(m - 2);
+        if (0..m).all(|k| corner_at((k + m - 1) % m, k, (k + 1) % m)) {
+            tris.extend((1..m - 1).map(|k| [0, k, k + 1]));
+            return emit(unsliver(&pts, tris), out);
         }
         let mut left: Vec<usize> = (0..m).collect();
         while left.len() > 3 {
@@ -90,13 +100,25 @@ impl PolyMesh {
             let corner = |k: usize| (left[(k + m - 1) % m], left[k], left[(k + 1) % m]);
             let is_ear = |k: usize| {
                 let (a, b, c) = corner(k);
-                turn(a, b, c) > 0.0
+                corner_at(a, b, c)
                     && !left.iter().any(|&j| {
                         j != a && j != b && j != c && inside(pts[j], pts[a], pts[b], pts[c])
                     })
             };
-            // No clean ear means a twisted face: take the sharpest corner.
-            let k = (0..m).find(|&k| is_ear(k)).unwrap_or_else(|| {
+            // The best-shaped ear (not a sliver along a nearly straight
+            // run, which the face next door might cut too). No clean ear
+            // means a twisted face: take the sharpest corner.
+            let shape = |k: usize| {
+                let (a, b, c) = corner(k);
+                let sides = (pts[b] - pts[a]).length_squared()
+                    + (pts[c] - pts[b]).length_squared()
+                    + (pts[a] - pts[c]).length_squared();
+                turn(a, b, c) / sides.max(1e-30)
+            };
+            let best = (0..m)
+                .filter(|&k| is_ear(k))
+                .max_by(|&x, &y| shape(x).total_cmp(&shape(y)));
+            let k = best.unwrap_or_else(|| {
                 (0..m)
                     .max_by(|&x, &y| {
                         let (a, b, c) = corner(x);
@@ -106,10 +128,11 @@ impl PolyMesh {
                     .unwrap_or(0)
             });
             let (a, b, c) = corner(k);
-            out.push([f[a], f[b], f[c]]);
+            tris.push([a, b, c]);
             left.remove(k);
         }
-        out.push([f[left[0]], f[left[1]], f[left[2]]]);
+        tris.push([left[0], left[1], left[2]]);
+        emit(unsliver(&pts, tris), out);
     }
 
     /// A face's normal, as long as twice its area (Newell's method, so it
@@ -196,6 +219,47 @@ impl PolyMesh {
             }
         }
     }
+}
+
+/// Thin triangles along a face's edge, at a corner that's nearly
+/// straight, leave a diagonal right along that edge, which the face
+/// next door may lay too (and then the edge has four triangles). Flips
+/// each such diagonal over to the corner instead.
+fn unsliver(pts: &[Vec2], mut tris: Vec<[usize; 3]>) -> Vec<[usize; 3]> {
+    let m = pts.len();
+    let turn = |a: usize, b: usize, c: usize| (pts[b] - pts[a]).perp_dot(pts[c] - pts[b]);
+    let thin = |a: usize, b: usize, c: usize| {
+        turn(a, b, c).abs() < 0.25 * (pts[b] - pts[a]).length() * (pts[c] - pts[b]).length()
+    };
+    for _ in 0..m {
+        let mut flipped = false;
+        for t in 0..tris.len() {
+            // Rotate so the corner on the face's edge is in the middle.
+            let Some(r) = (0..3).find(|&r| {
+                let (a, b, c) = (tris[t][r], tris[t][(r + 1) % 3], tris[t][(r + 2) % 3]);
+                b == (a + 1) % m && c == (b + 1) % m && thin(a, b, c)
+            }) else {
+                continue;
+            };
+            let (a, b, c) = (tris[t][r], tris[t][(r + 1) % 3], tris[t][(r + 2) % 3]);
+            // The triangle on the other side of c to a.
+            let Some(u) = (0..tris.len())
+                .find(|&u| u != t && (0..3).any(|q| tris[u][q] == a && tris[u][(q + 1) % 3] == c))
+            else {
+                continue;
+            };
+            let x = tris[u].iter().copied().find(|&v| v != a && v != c).unwrap();
+            if turn(a, b, x) > 0.0 && turn(b, c, x) > 0.0 {
+                tris[t] = [a, b, x];
+                tris[u] = [b, c, x];
+                flipped = true;
+            }
+        }
+        if !flipped {
+            break;
+        }
+    }
+    tris
 }
 
 /// Inside or on the edge of a counter-clockwise triangle (but not on one

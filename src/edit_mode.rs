@@ -35,10 +35,31 @@ pub struct EditState {
     pub drawn: Option<Drawn>,
 }
 
+/// A loop picked with a double-click.
+pub enum Picked {
+    Edges(BTreeSet<crate::poly::Edge>),
+    Faces(BTreeSet<usize>),
+}
+
+/// An inset, or a bevel, sized with the pointer or typed.
 pub struct Inset {
     pub typed: String,
     pub start: Option<Vec2>,
     pub amount: f32,
+    /// A bevel, with this many steps round (Up / Down change it).
+    pub bevel: Option<u32>,
+}
+
+/// The edges a bevel works on: the selected ones, or in point and face
+/// mode the creased edges among them.
+pub fn bevel_edges(poly: &PolyMesh, sel: &Selection) -> BTreeSet<crate::poly::Edge> {
+    match sel.mode {
+        Elem::Edge => sel.edges.clone(),
+        _ => {
+            let sharp = edit::sharp_edges(poly, 1.0);
+            sel.edge_set(poly).intersection(&sharp).copied().collect()
+        }
+    }
 }
 
 pub struct Preview {
@@ -228,6 +249,8 @@ impl App {
                 | Command::Merge
                 | Command::Bridge
                 | Command::Relax(_)
+                | Command::Loop
+                | Command::Grow(_)
         );
         if needs_edit && self.edit.is_none() {
             self.warn("That's for edit mode: Tab, then select points, edges or faces");
@@ -259,6 +282,18 @@ impl App {
                 }
             }
             (Command::Inset(None), ..) => self.start_inset(),
+            (Command::Bevel(None, steps), ..) => self.start_bevel(*steps),
+            (Command::Bevel(Some(w), steps), Some(poly), Some(sel)) => {
+                let edges = bevel_edges(&poly, &sel);
+                let what = format!("Bevelled {w} mm");
+                self.edit_done(&what, edit::bevel(&poly, &edges, *w, *steps));
+            }
+            (Command::Bevel(Some(w), steps), ..) => {
+                let (w, steps) = (*w, *steps);
+                self.on_whole_result(&format!("Bevelled the sharp edges {w} mm"), |p| {
+                    edit::bevel(p, &edit::sharp_edges(p, 30.0), w, steps).map(|r| r.0)
+                });
+            }
             (Command::Inset(Some(d)), Some(poly), Some(sel)) => {
                 let d = *d;
                 self.edit_done(&format!("Inset {d} mm"), edit::inset(&poly, &sel, d));
@@ -347,6 +382,57 @@ impl App {
                     &format!("Mirrored across {axis:?}"),
                     edit::mirror_points(&poly, &sel, axis.index()),
                 );
+            }
+            (Command::Shell(t), poly, sel) => {
+                let t = *t;
+                let what = format!("Walls {t} mm thick");
+                match (poly, sel) {
+                    (Some(poly), Some(sel)) => {
+                        // Selected faces become the opening.
+                        let base = if sel.face_set(&poly).is_empty() {
+                            Ok((*poly).clone())
+                        } else {
+                            edit::delete(
+                                &poly,
+                                &Selection {
+                                    mode: Elem::Face,
+                                    faces: sel.face_set(&poly),
+                                    ..Selection::new(Elem::Face)
+                                },
+                            )
+                            .map(|r| r.0)
+                        };
+                        let result = base.and_then(|p| edit::shell(&p, t));
+                        let mode = self.edit_mode;
+                        self.edit_done(&what, result.map(|p| (p, Selection::new(mode))));
+                    }
+                    _ => self.on_whole_result(&what, |p| edit::shell(p, t)),
+                }
+            }
+            (Command::At(at), Some(poly), Some(sel)) => {
+                let mut result: Done = Ok(((*poly).clone(), sel.clone()));
+                for (axis, v) in at.iter().enumerate() {
+                    if let Some(v) = v {
+                        result = result.and_then(|(p, s)| edit::set_coordinate(&p, &s, axis, *v));
+                    }
+                }
+                self.edit_done("Placed", result);
+            }
+            (Command::Loop, Some(poly), Some(sel)) => {
+                let next = loops(&poly, &sel);
+                if next.is_empty() {
+                    self.warn("Select an edge (or two faces side by side) to select its loop");
+                } else if let Some(e) = &mut self.edit {
+                    e.sel = next;
+                    let n = e.sel.count();
+                    self.say(format!("Loop: {n} selected"));
+                }
+            }
+            (Command::Grow(more), Some(poly), Some(sel)) => {
+                let next = edit::grow(&poly, &sel, *more);
+                if let Some(e) = &mut self.edit {
+                    e.sel = next;
+                }
             }
             (Command::Symmetry(axis), ..) => {
                 let axis = *axis;
@@ -499,6 +585,23 @@ impl App {
             typed: String::new(),
             start: None,
             amount: 0.0,
+            bevel: None,
+        });
+    }
+
+    fn start_bevel(&mut self, steps: u32) {
+        let (Some(poly), Some(e)) = (self.edit_poly(), self.edit.as_mut()) else {
+            return self.warn("Outside edit mode, type the width: bevel 1 (every sharp edge)");
+        };
+        if bevel_edges(&poly, &e.sel).is_empty() {
+            return self.warn("Select edges to bevel (2, then click them)");
+        }
+        e.preview = None;
+        e.inset = Some(Inset {
+            typed: String::new(),
+            start: None,
+            amount: 0.0,
+            bevel: Some(steps),
         });
     }
 
@@ -515,7 +618,13 @@ impl App {
             return;
         };
         if inset.amount <= 0.0 {
-            return self.say("Inset: nothing changed");
+            return self.say("Nothing changed");
+        }
+        if let Some(steps) = inset.bevel {
+            let text = format!("Bevelled {:.2} mm", inset.amount);
+            let edges = bevel_edges(&poly, &sel);
+            self.edit_done(&text, edit::bevel(&poly, &edges, inset.amount, steps));
+            return;
         }
         let text = format!("Inset {:.2} mm", inset.amount);
         self.edit_done(&text, edit::inset(&poly, &sel, inset.amount));
@@ -525,7 +634,7 @@ impl App {
         if let Some(e) = self.edit.as_mut() {
             if e.inset.take().is_some() {
                 e.preview = None;
-                self.say("Inset cancelled");
+                self.say("Cancelled");
             }
         }
     }
@@ -549,7 +658,11 @@ impl App {
                 _ => 0.0,
             },
         };
-        self.preview.1 = format!("Inset {:.2} mm", inset.amount);
+        self.preview.1 = match inset.bevel {
+            Some(1) => format!("Bevel {:.2} mm, flat (Up: rounder)", inset.amount),
+            Some(n) => format!("Bevel {:.2} mm, {n} steps round (Up / Down)", inset.amount),
+            None => format!("Inset {:.2} mm", inset.amount),
+        };
     }
 
     /// Keeps the preview model in step with the move or inset.
@@ -563,11 +676,20 @@ impl App {
                 let amount = inset.amount;
                 let sel = e.sel.clone();
                 let poly = Arc::clone(&poly);
+                let bevel = inset.bevel;
                 let mut key = [0.0; 16];
                 key[0] = amount;
+                key[1] = bevel.map_or(0.0, |n| n as f32);
                 (
                     key,
-                    Box::new(move || edit::inset(&poly, &sel, amount).ok().map(|r| r.0)),
+                    Box::new(move || match bevel {
+                        _ if amount <= 0.0 => Some((*poly).clone()),
+                        Some(steps) => {
+                            let edges = bevel_edges(&poly, &sel);
+                            edit::bevel(&poly, &edges, amount, steps).ok().map(|r| r.0)
+                        }
+                        None => edit::inset(&poly, &sel, amount).ok().map(|r| r.0),
+                    }),
                 )
             } else if self.transform.is_some() {
                 let m = self.preview.0;
@@ -624,6 +746,16 @@ impl App {
                         inset.typed.pop();
                     }
                     Key::Enter | Key::I => apply = true,
+                    Key::ArrowUp | Key::ArrowDown => {
+                        if let Some(n) = &mut inset.bevel {
+                            let up = key == Key::ArrowUp;
+                            *n = if up {
+                                (*n + 1).min(32)
+                            } else {
+                                n.saturating_sub(1).max(1)
+                            };
+                        }
+                    }
                     Key::Escape => cancel = true,
                     _ => {}
                 },
@@ -647,6 +779,10 @@ impl App {
         // Shift versions first: a plain key would take them too.
         if pressed(shift, Key::X) {
             self.toggle_symmetry();
+            return true;
+        }
+        if pressed(Modifiers::COMMAND, Key::B) {
+            self.run(ctx, Command::Bevel(None, 1));
             return true;
         }
         let shifted = [
@@ -685,6 +821,8 @@ impl App {
             }
         }
         let plain = [
+            (Key::CloseBracket, Command::Grow(true)),
+            (Key::OpenBracket, Command::Grow(false)),
             (Key::A, Command::SelectAll),
             (Key::L, Command::LoopCut(1)),
             (Key::K, Command::Knife),
@@ -729,6 +867,12 @@ impl App {
     /// Hints along the bottom in edit mode.
     pub fn edit_hints(&self) -> Option<String> {
         let e = self.edit.as_ref()?;
+        if e.inset.as_ref().is_some_and(|i| i.bevel.is_some()) {
+            return Some(
+                "Pointer right to widen  ·  Up / Down rounder or flatter  ·  type a number  ·  Enter or click apply  ·  Esc cancel"
+                    .into(),
+            );
+        }
         if e.inset.is_some() {
             return Some(
                 "Pointer right to inset more  ·  type a number  ·  Ctrl snap  ·  Enter or click apply  ·  Esc cancel"
@@ -744,10 +888,51 @@ impl App {
                 self.edit_mode.label()
             ),
             (Elem::Face, false) => "W E R move  ·  Shift+E extrude  ·  Shift+I inset  ·  Shift+B bridge two  ·  X delete  ·  Tab done".into(),
-            (Elem::Edge, false) => "W E R move  ·  L loop cut  ·  K knife (two edges)  ·  Shift+E extrude  ·  Shift+F fill  ·  X delete  ·  Tab done".into(),
+            (Elem::Edge, false) => "W E R move  ·  Ctrl+B bevel  ·  L loop cut  ·  K knife (two edges)  ·  Shift+E extrude  ·  Shift+F fill  ·  X delete  ·  Tab done".into(),
             (Elem::Point, false) => "W E R move  ·  Shift+M merge  ·  K knife (two points)  ·  Shift+F fill / make face  ·  X delete  ·  Tab done".into(),
         })
     }
+}
+
+/// Whole loops through the selection: edge loops through selected edges;
+/// with faces, the ring through two that sit side by side.
+pub fn loops(poly: &PolyMesh, sel: &Selection) -> Selection {
+    let mut next = Selection::new(sel.mode);
+    match sel.mode {
+        Elem::Face => {
+            let faces: Vec<usize> = sel.faces.iter().copied().collect();
+            for (i, &f) in faces.iter().enumerate() {
+                for &g in &faces[i + 1..] {
+                    if let Some(across) = across_shared(poly, f, g) {
+                        next.faces.extend(edit::face_loop(poly, across));
+                    }
+                }
+            }
+        }
+        _ => {
+            for e in sel.edge_set(poly) {
+                next.edges.extend(edit::edge_loop(poly, e));
+            }
+            let mode = sel.mode;
+            next.mode = Elem::Edge;
+            next.set_mode(mode, poly);
+        }
+    }
+    next
+}
+
+/// For two four-sided faces sharing an edge: an edge of the first that
+/// crosses the shared one, so the ring runs through both.
+fn across_shared(poly: &PolyMesh, f: usize, g: usize) -> Option<crate::poly::Edge> {
+    let (a, b) = (&poly.faces[f], &poly.faces[g]);
+    if a.len() != 4 {
+        return None;
+    }
+    let k = (0..4).find(|&k| {
+        let e = crate::poly::edge(a[k], a[(k + 1) % 4]);
+        PolyMesh::face_edges(b).any(|(x, y)| crate::poly::edge(x, y) == e)
+    })?;
+    Some(crate::poly::edge(a[(k + 1) % 4], a[(k + 2) % 4]))
 }
 
 /// Moves points; with symmetry, points on the mirror stay on it.

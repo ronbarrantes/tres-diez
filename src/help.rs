@@ -78,6 +78,10 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Q", "back to selecting"),
             ("Esc", "deselect, or stop measuring"),
             ("M", "measure: click two points"),
+            (
+                "Shift (while moving)",
+                "snap onto a corner of another object",
+            ),
             ("Shift+R", "make it a reference, or a part again"),
             ("H", "hide or show"),
             ("B", "put it on the floor, in the middle"),
@@ -95,9 +99,15 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Click, Shift+click", "select, add or remove"),
             ("A", "select all, or nothing"),
             ("B, then drag", "box select (Shift adds)"),
+            (
+                "Double-click or Alt+click",
+                "select a whole edge loop or face ring",
+            ),
+            ("] / [", "grow / shrink the selection"),
             ("W / E / R", "move / rotate / scale the selection"),
             ("Shift+E", "extrude: pull faces or edges out"),
             ("Shift+I", "inset: shrink faces into themselves"),
+            ("Ctrl+B", "bevel the selected edges; Up / Down to round"),
             ("L", "loop cut across the selected edge"),
             ("K", "knife: cut between two points or edges"),
             ("Shift+M", "merge points into one"),
@@ -150,6 +160,27 @@ symmetry off makes both halves real again. mirror x just flips it.
 Copies in a row, e.g. the segments of an articulated dragon: array 12 \
 x 15 scale 0.95 makes 12 copies 15 mm apart along X, each 5% smaller \
 than the one before (also in the panel on the right).
+
+Exact positions: type them in the panel on the right (drag or click a \
+number), or use at: at z 0 puts the selected points (or the object's \
+bottom) at height 0; at 10 0 5 puts their middle there. While moving \
+with W, hold Shift to snap onto the nearest corner of other geometry.
+
+Rounded or chamfered edges: select edges (2, then click; double-click \
+for a whole loop), Ctrl+B, move the pointer right or type the width, \
+Up / Down for a rounder or flatter bevel, Enter. Or type bevel 1 4: 1 mm, \
+rounded in 4 steps. Outside edit mode, bevel 1 does every sharp edge of \
+the object, and round 1 rounds them smoothly.
+
+Holes and joins: put a shape where the hole goes, select the part, \
+then subtract Cylinder (or Combine and split in the panel). join \
+Cylinder makes them one part, overlap keeps only the shared bit. The \
+other shape is used up: Shift+D it first to keep a copy. split z 5 cuts \
+the part in two at z 5, both halves closed, e.g. a case and its lid.
+
+A case or box with walls: shell 1.6 (or the Walls button) hollows the \
+object into 1.6 mm walls. In edit mode, the selected faces become the \
+opening, e.g. select the top face for an open box.
 
 A hole through a part: select the top and bottom faces (Shift+click; 9 \
 shows the other side), inset them (Shift+I), then bridge (Shift+B).

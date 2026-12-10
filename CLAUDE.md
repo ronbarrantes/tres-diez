@@ -30,7 +30,9 @@ Ron reads in short bursts: keep replies short and plain.
   (polygon modeling like Maya / Blender); it's triangulated into
   `src/mesh.rs`, the triangle mesh for drawing, picking and export
   (welding, bounds, watertight check, volume, ray hits).
-  `src/shapes.rs`: starting shapes. `src/edit.rs`: edit mode's tools
+  `src/shapes.rs`: starting shapes. `src/boolean.rs`: join, subtract,
+  overlap and split (BSP trees, then tidied back to a watertight model).
+  `src/edit.rs`: edit mode's tools
   (extrude, inset, loop cut...) on the poly model, each tested on its
   own; `src/edit_mode.rs`: edit mode in the app (selection, keys). `src/scene.rs`: objects (each keeps
   both), selection, undo.

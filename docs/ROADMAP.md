@@ -42,13 +42,22 @@ precision.
    - Duplicate (Shift+D), and an array: many copies in a row, each moved,
      turned or shrunk a little (e.g. the segments of an articulated
      dragon).
-4. [ ] **Bevel:** round or chamfer edges and corners, with a typed width
-   and number of segments.
-5. [ ] **Booleans:** join, cut and hollow solid shapes.
-6. [x] **Save and reopen a scene** (v0.5). Ctrl+S saves a 3MF that
+4. [x] **Precision and selecting** (v0.6).
+   - Walls: `shell 1.6` hollows a part into walls; selected faces become
+     the opening (a case, a box).
+   - Exact positions in the side panel and with `at z 0`; Shift snaps
+     onto other geometry's corners while moving.
+   - Loop select (double-click or Alt+click), grow and shrink (] [).
+5. [x] **Bevel** (v0.7). Round or chamfer edges (Ctrl+B or `bevel 1 4`):
+   a typed width and number of steps round, corners capped; outside
+   edit mode, every sharp edge at once.
+6. [x] **Booleans** (v0.8). `join`, `subtract` and `overlap` two solids;
+   `split z 5` cuts one in two with both halves closed. Hollowing is
+   `shell` (v0.6).
+7. [x] **Save and reopen a scene** (v0.5). Ctrl+S saves a 3MF that
    slicers open and tres-diez reopens fully editable; the browser keeps
    the last scene; the desktop asks before closing unsaved work.
-7. [ ] Settings that stick: canvas size, scroll mode.
+8. [ ] Settings that stick: canvas size, scroll mode.
 
 ## Phase 3: built for printing
 
