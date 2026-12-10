@@ -237,6 +237,19 @@ fn flatten(
 }
 
 pub fn write(parts: &[Part]) -> Result<Vec<u8>, String> {
+    write_with(parts, &[])
+}
+
+/// A file inside a 3MF, if it's there (e.g. tres-diez's own scene data).
+pub fn read_extra(bytes: &[u8], path: &str) -> Option<String> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).ok()?;
+    let mut text = String::new();
+    zip.by_name(path).ok()?.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+/// A 3MF with extra files alongside the model; slicers ignore them.
+pub fn write_with(parts: &[Part], extra: &[(&str, &str)]) -> Result<Vec<u8>, String> {
     let mut model = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <model unit=\"millimeter\" xml:lang=\"en-US\" \
@@ -284,11 +297,12 @@ pub fn write(parts: &[Part]) -> Result<Vec<u8>, String> {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let options = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
-    for (path, text) in [
+    let files = [
         ("[Content_Types].xml", content_types),
         ("_rels/.rels", rels),
         (MODEL_PATH, model.as_str()),
-    ] {
+    ];
+    for &(path, text) in files.iter().chain(extra) {
         zip.start_file(path, options).map_err(fail)?;
         zip.write_all(text.as_bytes())
             .map_err(|e| format!("Couldn't write the 3MF file: {e}"))?;

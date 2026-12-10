@@ -108,10 +108,19 @@ finishes. It works like Blender's.
   the one before; e.g. the segments of an articulated dragon. The panel
   on the right has the same settings.
 
-### Open and export
+### Save, open and export
 
-- **Ctrl+O** (Cmd+O on a Mac) opens STL, 3MF or OBJ files, or drop them
-  on the window. A file can hold several parts; each becomes an object.
+- **Ctrl+S** saves the scene as a **3MF** file (**Ctrl+Shift+S**: save
+  as). Slicers open it like any 3MF; tres-diez reopens it with
+  everything editable: faces, names, references, symmetry, the canvas.
+  In the browser it goes to your downloads.
+- The **browser** version also keeps your scene between visits by
+  itself. `new` (or **File > New scene**) starts over; Ctrl+Z brings the
+  old one back. The desktop version asks before closing with unsaved
+  changes; the name at the top gets a * when there are some.
+- **Ctrl+O** (Cmd+O on a Mac) opens a saved scene, or STL, 3MF or OBJ
+  files, or drop them on the window. A file can hold several parts; each
+  becomes an object.
 - **Ctrl+E** exports every visible object that isn't a reference:
   - **STL** for any slicer;
   - **3MF** for slicers too, keeping parts separate;
@@ -170,6 +179,7 @@ commands. **F1** lists them all.
 | `ref`, `hide`, `delete` | same as R, H, Delete |
 | `select drone`, `rename case` | by name |
 | `export 3mf` | exports straight away |
+| `save`, `saveas`, `new` | the scene file |
 | `view top`, `frame`, `ortho` | views |
 | `canvas 100 120 100` | the canvas size, e.g. your printer's |
 | `edit`, `extrude 5`, `inset 2`, `cut 2`... | edit mode and its tools (above) |

@@ -91,6 +91,10 @@ pub enum Command {
         scale: f32,
         turn: f32,
     },
+    /// Save the scene; `true` asks where (save as).
+    Save(bool),
+    /// Start again with an empty scene.
+    New,
     Undo,
     Redo,
     Help,
@@ -110,7 +114,18 @@ pub const LIST: &[(&str, &str)] = &[
         "torus 30 8",
         "add a ring: outer diameter, tube diameter [sides]",
     ),
-    ("open", "open STL, 3MF or OBJ files (Ctrl+O)"),
+    (
+        "open",
+        "open STL, 3MF or OBJ files, or a saved scene (Ctrl+O)",
+    ),
+    (
+        "save / saveas",
+        "save the scene as a 3MF file (Ctrl+S / Ctrl+Shift+S)",
+    ),
+    (
+        "new",
+        "start again with an empty scene (Ctrl+Z brings it back)",
+    ),
     (
         "export [stl|3mf|obj]",
         "save for a slicer or another program (Ctrl+E)",
@@ -258,7 +273,10 @@ pub fn parse(line: &str) -> Result<Command, String> {
 
     Ok(match verb {
         "open" | "import" | "o" => Command::Open,
-        "export" | "save" | "e" => match rest.as_slice() {
+        "save" | "s" => Command::Save(false),
+        "saveas" => Command::Save(true),
+        "new" | "clear" => Command::New,
+        "export" | "e" => match rest.as_slice() {
             [] => Command::Export(None),
             [f] => Command::Export(Some(
                 Format::from_name(&format!("x.{f}"))

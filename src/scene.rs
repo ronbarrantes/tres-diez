@@ -119,6 +119,8 @@ pub struct Scene {
     pub selected: Option<usize>,
     undo: Vec<(Vec<Object>, Option<usize>)>,
     redo: Vec<(Vec<Object>, Option<usize>)>,
+    /// Goes up with every change, so saving knows what's new.
+    pub version: u64,
 }
 
 const UNDO_STEPS: usize = 100;
@@ -126,6 +128,7 @@ const UNDO_STEPS: usize = 100;
 impl Scene {
     /// Call before every change, so it can be undone.
     pub fn checkpoint(&mut self) {
+        self.version += 1;
         self.undo.push((self.objects.clone(), self.selected));
         if self.undo.len() > UNDO_STEPS {
             self.undo.remove(0);
@@ -162,10 +165,18 @@ impl Scene {
         &mut self,
         (objects, selected): (Vec<Object>, Option<usize>),
     ) -> (Vec<Object>, Option<usize>) {
+        self.version += 1;
         (
             std::mem::replace(&mut self.objects, objects),
             std::mem::replace(&mut self.selected, selected),
         )
+    }
+
+    /// Swaps in a whole scene (opening a saved one), with undo.
+    pub fn replace(&mut self, objects: Vec<Object>) {
+        self.checkpoint();
+        self.objects = objects;
+        self.selected = None;
     }
 
     /// Adds imported parts and selects the last one.

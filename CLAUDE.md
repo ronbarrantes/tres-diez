@@ -41,6 +41,8 @@ Ron reads in short bursts: keep replies short and plain.
   `src/render.rs`: the OpenGL drawing (flat shading from screen-space
   derivatives, lines for the grid and measurements).
   `src/viewport.rs`: the 3D view's input, picking, measuring and labels.
+- `src/project.rs`: saved scenes, a 3MF with tres-diez's data inside
+  (`Metadata/tres-diez.json`), also kept by the browser.
 - `src/app.rs`: the app shell, panels, keys and running commands;
   `src/commands.rs`: parsing the command line; `src/help.rs`: the F1
   guide (keep it in step with the README).

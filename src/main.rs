@@ -11,6 +11,7 @@ mod formats;
 mod help;
 mod mesh;
 mod poly;
+mod project;
 mod render;
 mod scene;
 mod shapes;

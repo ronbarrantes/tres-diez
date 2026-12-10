@@ -80,6 +80,27 @@ pub fn pick(ctx: &egui::Context, tx: Sender<(String, Vec<u8>)>) {
     input.click();
 }
 
+const STORE_KEY: &str = "tres-diez-scene";
+
+fn storage() -> Option<web_sys::Storage> {
+    web_sys::window()?.local_storage().ok()?
+}
+
+/// Keeps the scene in the browser, so it's there next visit.
+pub fn store(text: &str) -> Result<(), String> {
+    storage()
+        .ok_or("This browser doesn't keep data")?
+        .set_item(STORE_KEY, text)
+        .map_err(|_| {
+            "The scene is too big for the browser to keep; save it with Ctrl+S".to_string()
+        })
+}
+
+/// The scene kept last visit, if any.
+pub fn load() -> Option<String> {
+    storage()?.get_item(STORE_KEY).ok()?
+}
+
 /// If the app crashes, says so on the page (and in the console) with the
 /// reason, instead of leaving a frozen picture.
 pub fn show_crashes() {

@@ -10,6 +10,11 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "Ctrl+O",
                 "open STL, 3MF or OBJ (or drop files on the window)",
             ),
+            (
+                "Ctrl+S",
+                "save the scene (a 3MF file that reopens as it was)",
+            ),
+            ("Ctrl+Shift+S", "save as (on the desktop)"),
             ("Ctrl+E", "export"),
         ],
     ),
@@ -120,6 +125,11 @@ pub const ABOUT: &str = "\
 Sizes are in millimetres, Z is up, like on a 3D printer. The box is the \
 canvas: set it to your printer's build size (canvas 100 120 100, or the \
 Canvas menu at the top right) to see what fits.
+
+Saving (Ctrl+S) writes a 3MF file. Slicers open it like any 3MF; \
+tres-diez reopens it with everything editable: faces, names, references, \
+symmetry and the canvas. The browser version also keeps your scene \
+between visits by itself. new starts an empty scene.
 
 A reference is a model you build around, like a drone to make a case \
 for. It shows see-through, can be measured, and is never exported.

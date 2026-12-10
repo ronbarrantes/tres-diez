@@ -3,7 +3,7 @@
 
 mod obj;
 mod stl;
-mod threemf;
+pub mod threemf;
 
 use crate::mesh::Mesh;
 

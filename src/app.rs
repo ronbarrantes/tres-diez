@@ -12,6 +12,7 @@ use crate::commands::{self, Axis, Command};
 use crate::edit::Elem;
 use crate::edit_mode::EditState;
 use crate::formats::{self, Format};
+use crate::project::SceneFile;
 use crate::render::Renderer;
 use crate::scene::Scene;
 use crate::shapes::Shape;
@@ -72,6 +73,17 @@ pub struct App {
     show_help: bool,
     export_open: bool,
     export_format: Format,
+    /// The scene's file: its path (or, in the browser, its name), once
+    /// saved or opened.
+    file: Option<String>,
+    /// The scene version and canvas last saved, to show unsaved changes.
+    saved: (u64, Vec3),
+    /// In the browser: what was last kept, and when the scene last changed.
+    #[cfg(target_arch = "wasm32")]
+    kept: (u64, Vec3, f64),
+    /// The window is closing with unsaved changes: asking first.
+    #[cfg(not(target_arch = "wasm32"))]
+    closing: bool,
     /// Tab presses taken before egui could use them to move focus.
     tabs: Vec<bool>,
     #[cfg(target_arch = "wasm32")]
@@ -122,9 +134,30 @@ impl App {
             export_open: false,
             export_format: Format::Stl,
             tabs: Vec::new(),
+            file: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            closing: false,
+            saved: (0, Canvas::default().size),
+            #[cfg(target_arch = "wasm32")]
+            kept: (0, Canvas::default().size, 0.0),
             #[cfg(target_arch = "wasm32")]
             picked: std::sync::mpsc::channel(),
         };
+        // The browser keeps the last scene between visits.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(text) = crate::web::load() {
+            match SceneFile::from_json(&text).and_then(|f| Ok((f.objects()?, f.canvas))) {
+                Ok((objects, canvas)) if !objects.is_empty() => {
+                    app.scene.objects = objects;
+                    app.canvas.size = canvas.into();
+                    app.saved = (app.scene.version, app.canvas.size);
+                    app.kept = (app.scene.version, app.canvas.size, 0.0);
+                    app.say("Picked up where you left off. Ctrl+S saves a copy; new starts over");
+                }
+                Ok(_) => {}
+                Err(e) => app.warn(format!("Couldn't bring back the last scene: {e}")),
+            }
+        }
         // Start with the whole canvas in view.
         app.frame();
         app
@@ -163,6 +196,11 @@ impl App {
     }
 
     pub fn import(&mut self, name: &str, bytes: &[u8]) {
+        if Format::from_name(name) == Some(Format::ThreeMf) {
+            if let Some(file) = SceneFile::from_3mf(bytes) {
+                return self.open_scene(name, file);
+            }
+        }
         match formats::import(name, bytes) {
             Ok(parts) => {
                 let count = parts.len();
@@ -199,6 +237,105 @@ impl App {
                 }
             }
             Err(e) => self.warn(e),
+        }
+    }
+
+    /// Opens a scene saved by tres-diez, in place of the current one
+    /// (Ctrl+Z brings that back).
+    fn open_scene(&mut self, name: &str, file: Result<SceneFile, String>) {
+        let loaded = file.and_then(|f| Ok((f.objects()?, f.canvas)));
+        match loaded {
+            Ok((objects, canvas)) => {
+                self.edit = None;
+                self.transform = None;
+                self.scene.replace(objects);
+                self.canvas.size = canvas.into();
+                self.file = Some(name.to_string());
+                self.saved = (self.scene.version, self.canvas.size);
+                self.frame();
+                self.say(format!(
+                    "Opened {} ({} objects)",
+                    formats::file_stem(name),
+                    self.scene.objects.len()
+                ));
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    /// Saves the scene as a 3MF file with everything tres-diez needs to
+    /// reopen it. Slicers open the same file.
+    fn save(&mut self, ask: bool) {
+        let file = SceneFile::from_scene(&self.scene, self.canvas.size);
+        let bytes = match file.to_3mf(&self.scene) {
+            Ok(b) => b,
+            Err(e) => return self.warn(e),
+        };
+        let stem = self
+            .file
+            .as_deref()
+            .map(formats::file_stem)
+            .or_else(|| self.scene.objects.first().map(|o| o.name.as_str()))
+            .unwrap_or("scene")
+            .to_string();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let path = match (&self.file, ask) {
+                (Some(path), false) => std::path::PathBuf::from(path),
+                _ => {
+                    let Some(path) = rfd::FileDialog::new()
+                        .set_file_name(format!("{stem}.3mf"))
+                        .add_filter("tres-diez scene (3MF)", &["3mf"])
+                        .save_file()
+                    else {
+                        return;
+                    };
+                    path
+                }
+            };
+            match std::fs::write(&path, bytes) {
+                Ok(()) => {
+                    self.file = Some(path.to_string_lossy().to_string());
+                    self.saved = (self.scene.version, self.canvas.size);
+                    self.say(format!("Saved {}", path.display()));
+                }
+                Err(e) => self.warn(format!("Couldn't save {}: {e}", path.display())),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ask;
+            let name = format!("{stem}.3mf");
+            match crate::web::download(&name, &bytes, Format::ThreeMf.mime()) {
+                Ok(()) => {
+                    self.file = Some(name.clone());
+                    self.saved = (self.scene.version, self.canvas.size);
+                    self.say(format!(
+                        "Saved {name} to your downloads. Open it again with Ctrl+O"
+                    ));
+                }
+                Err(e) => self.warn(e),
+            }
+        }
+    }
+
+    fn unsaved(&self) -> bool {
+        !self.scene.objects.is_empty()
+            && (self.saved.0 != self.scene.version || self.saved.1 != self.canvas.size)
+    }
+
+    /// In the browser: keeps the scene a second after it last changed.
+    #[cfg(target_arch = "wasm32")]
+    fn keep(&mut self, now: f64) {
+        let state = (self.scene.version, self.canvas.size);
+        if (self.kept.0, self.kept.1) != state {
+            self.kept = (state.0, state.1, now);
+        } else if self.kept.2 > 0.0 && now - self.kept.2 > 1.0 {
+            self.kept.2 = 0.0;
+            let text = SceneFile::from_scene(&self.scene, self.canvas.size).to_json();
+            if let Err(e) = crate::web::store(&text) {
+                self.warn(e);
+            }
         }
     }
 
@@ -468,6 +605,15 @@ impl App {
                 }
             }
             Command::Help => self.show_help = true,
+            Command::Save(ask) => self.save(ask),
+            Command::New => {
+                self.edit = None;
+                self.transform = None;
+                self.scene.replace(Vec::new());
+                self.file = None;
+                self.saved = (self.scene.version, self.canvas.size);
+                self.say("New scene. Ctrl+Z brings the old one back");
+            }
             // Handled by run_edit.
             Command::Edit
             | Command::SelectAll
@@ -714,7 +860,13 @@ impl App {
         if pressed(cmd, Key::O) {
             self.run(ctx, Command::Open);
         }
-        if pressed(cmd, Key::E) || pressed(cmd, Key::S) {
+        if pressed(cmd_shift, Key::S) {
+            self.run(ctx, Command::Save(true));
+        }
+        if pressed(cmd, Key::S) {
+            self.run(ctx, Command::Save(false));
+        }
+        if pressed(cmd, Key::E) {
             self.export_open = true;
         }
 
@@ -876,8 +1028,22 @@ impl App {
                     self.run(&ctx, Command::Open);
                     ui.close();
                 }
+                if ui.button("Save   Ctrl+S").clicked() {
+                    self.run(&ctx, Command::Save(false));
+                    ui.close();
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if ui.button("Save as...   Ctrl+Shift+S").clicked() {
+                    self.run(&ctx, Command::Save(true));
+                    ui.close();
+                }
                 if ui.button("Export...   Ctrl+E").clicked() {
                     self.export_open = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("New scene").clicked() {
+                    self.run(&ctx, Command::New);
                     ui.close();
                 }
             });
@@ -983,6 +1149,18 @@ impl App {
                 }
                 ui.label(format!("tres-diez {}", env!("CARGO_PKG_VERSION")));
             });
+            let name = self
+                .file
+                .as_deref()
+                .map_or("Untitled", formats::file_stem)
+                .to_string();
+            let mark = if self.unsaved() { " *" } else { "" };
+            ui.label(RichText::new(format!("{name}{mark}")).weak())
+                .on_hover_text(if self.unsaved() {
+                    "Changed since it was saved (Ctrl+S)"
+                } else {
+                    "Saved"
+                });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = format!("Canvas  {} mm", dims_short(self.canvas.size));
                 ui.menu_button(label, |ui| {
@@ -1599,6 +1777,58 @@ impl App {
         }
     }
 
+    /// Closing with unsaved changes asks first (on the desktop; the
+    /// browser keeps the scene by itself).
+    fn close_window(&mut self, ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        let _ = ctx;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            if ctx.input(|i| i.viewport().close_requested()) && self.unsaved() && !self.closing {
+                self.closing = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+            if !self.closing {
+                return;
+            }
+            let mut choice = None;
+            egui::Window::new("Save first?")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("The scene has changes that aren't saved.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            choice = Some(0);
+                        }
+                        if ui.button("Don't save").clicked() {
+                            choice = Some(1);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            choice = Some(2);
+                        }
+                    });
+                });
+            match choice {
+                Some(0) => {
+                    self.save(false);
+                    if !self.unsaved() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    self.closing = false;
+                }
+                Some(1) => {
+                    self.saved = (self.scene.version, self.canvas.size);
+                    self.closing = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Some(_) => self.closing = false,
+                None => {}
+            }
+        }
+    }
+
     fn export_window(&mut self, ctx: &egui::Context) {
         if !self.export_open {
             return;
@@ -1742,6 +1972,14 @@ impl eframe::App for App {
         self.check_edit();
         self.keys(&ctx);
         self.check_edit();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let now = ctx.input(|i| i.time);
+            self.keep(now);
+            if self.kept.2 > 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(1100));
+            }
+        }
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
@@ -1757,6 +1995,7 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| viewport::show(self, ui));
 
+        self.close_window(&ctx);
         self.export_window(&ctx);
         self.add_window(&ctx);
         self.help_window(&ctx);

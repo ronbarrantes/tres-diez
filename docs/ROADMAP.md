@@ -45,7 +45,9 @@ precision.
 4. [ ] **Bevel:** round or chamfer edges and corners, with a typed width
    and number of segments.
 5. [ ] **Booleans:** join, cut and hollow solid shapes.
-6. [ ] Save and reopen a scene; the browser keeps the last one.
+6. [x] **Save and reopen a scene** (v0.5). Ctrl+S saves a 3MF that
+   slicers open and tres-diez reopens fully editable; the browser keeps
+   the last scene; the desktop asks before closing unsaved work.
 7. [ ] Settings that stick: canvas size, scroll mode.
 
 ## Phase 3: built for printing
