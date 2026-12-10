@@ -107,7 +107,7 @@ pub fn cuboid(size: Vec3) -> PolyMesh {
 }
 
 /// A cylinder, or a cone when the top radius is 0.
-fn cylinder(bottom: f32, top: f32, h: f32, n: u32) -> PolyMesh {
+pub fn cylinder(bottom: f32, top: f32, h: f32, n: u32) -> PolyMesh {
     let ring = |r: f32, z: f32| {
         (0..n).map(move |i| {
             let a = TAU * i as f32 / n as f32;
@@ -166,7 +166,7 @@ fn sphere(r: f32, n: u32) -> PolyMesh {
     PolyMesh { positions, faces }
 }
 
-fn plane(w: f32, d: f32) -> PolyMesh {
+pub fn plane(w: f32, d: f32) -> PolyMesh {
     let (hx, hy) = (w / 2.0, d / 2.0);
     PolyMesh {
         positions: vec![

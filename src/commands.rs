@@ -53,6 +53,29 @@ pub enum Command {
     Select(String),
     Rename(String),
     Canvas([f32; 3]),
+    /// Edit mode: points, edges and faces (Tab).
+    Edit,
+    /// Select everything in edit mode, or nothing (A).
+    SelectAll,
+    /// Extrude the selected faces or edges; with a number, exactly that far.
+    Extrude(Option<f32>),
+    /// Shrink the selected faces into themselves, with a ring around.
+    Inset(Option<f32>),
+    /// Loop cut across the selected edge, this many times.
+    LoopCut(u32),
+    Knife,
+    Merge,
+    /// Merge corners closer than this many mm.
+    Weld(f32),
+    Fill,
+    Bridge,
+    /// Cut every face in four, keeping the shape, this many times.
+    Subdivide(u32),
+    /// Cut every face in four and round it off, this many times.
+    Smooth(u32),
+    /// Even out the selected points.
+    Relax(u32),
+    Flip,
     Undo,
     Redo,
     Help,
@@ -108,6 +131,35 @@ pub const LIST: &[(&str, &str)] = &[
         "canvas 100 120 100",
         "set the canvas size in mm, e.g. your printer's",
     ),
+    ("edit", "edit mode: points, edges, faces (Tab)"),
+    ("all", "edit mode: select all, or nothing (A)"),
+    (
+        "extrude 5",
+        "pull the selected faces out 5 mm (Shift+E: with the pointer)",
+    ),
+    (
+        "inset 2",
+        "shrink the selected faces 2 mm into themselves (Shift+I)",
+    ),
+    ("cut [2]", "loop cut across the selected edge, 2 times (L)"),
+    ("knife", "cut a face between two points or edges (K)"),
+    ("merge", "merge the selected points into one (Shift+M)"),
+    ("weld 0.01", "merge points closer than 0.01 mm"),
+    (
+        "fill",
+        "fill holes, or make a face through 3+ points (Shift+F)",
+    ),
+    (
+        "bridge",
+        "join two faces with a tube, e.g. a hole through (Shift+B)",
+    ),
+    ("subdivide [2]", "cut every face in four, same shape"),
+    (
+        "smooth [2]",
+        "cut every face in four and round it off (Shift+S)",
+    ),
+    ("relax [3]", "even out the selected points"),
+    ("flip", "turn the selected faces (or object) inside out"),
     ("undo / redo", "Ctrl+Z / Ctrl+Shift+Z"),
     ("help", "show keys and commands (F1)"),
 ];
@@ -156,6 +208,14 @@ pub fn parse(line: &str) -> Result<Command, String> {
         t[t.find(char::is_whitespace).unwrap_or(t.len())..]
             .trim()
             .to_string()
+    };
+    // An optional whole number, e.g. how many cuts.
+    let count = |default: u32, max: u32| -> Result<u32, String> {
+        match numbers()?.as_slice() {
+            [] => Ok(default),
+            [n] if n.fract() == 0.0 && *n >= 1.0 && *n <= max as f32 => Ok(*n as u32),
+            _ => Err(format!("{verb} takes a whole number from 1 to {max}")),
+        }
     };
     let positive = |n: f32| -> Result<f32, String> {
         if n > 0.0 {
@@ -243,6 +303,32 @@ pub fn parse(line: &str) -> Result<Command, String> {
             }
             Command::Rename(name)
         }
+        "edit" | "tab" => Command::Edit,
+        "all" | "selectall" | "none" => Command::SelectAll,
+        "extrude" | "ex" => match numbers()?.as_slice() {
+            [] => Command::Extrude(None),
+            [n] => Command::Extrude(Some(*n)),
+            _ => return Err("extrude takes one number: how far, in mm".into()),
+        },
+        "inset" => match numbers()?.as_slice() {
+            [] => Command::Inset(None),
+            [n] => Command::Inset(Some(positive(*n)?)),
+            _ => return Err("inset takes one number: how far in, in mm".into()),
+        },
+        "cut" | "loopcut" | "loop" => Command::LoopCut(count(1, 64)?),
+        "knife" | "connect" | "k" => Command::Knife,
+        "merge" => Command::Merge,
+        "weld" => match numbers()?.as_slice() {
+            [] => Command::Weld(0.01),
+            [n] => Command::Weld(positive(*n)?),
+            _ => return Err("weld takes one number: the distance in mm".into()),
+        },
+        "fill" | "face" => Command::Fill,
+        "bridge" => Command::Bridge,
+        "subdivide" | "subdiv" | "divide" => Command::Subdivide(count(1, 4)?),
+        "smooth" => Command::Smooth(count(1, 4)?),
+        "relax" => Command::Relax(count(1, 100)?),
+        "flip" => Command::Flip,
         "undo" | "u" => Command::Undo,
         "redo" => Command::Redo,
         "help" | "?" => Command::Help,
@@ -347,6 +433,21 @@ mod tests {
         assert!(parse("sphere 12 3.5").is_err());
         assert!(parse("torus 10 20").is_err());
         assert!(parse("box 1 2").is_err());
+    }
+
+    #[test]
+    fn parses_edit_tools() {
+        assert_eq!(parse("extrude 5"), Ok(Command::Extrude(Some(5.0))));
+        assert_eq!(parse("extrude -2"), Ok(Command::Extrude(Some(-2.0))));
+        assert_eq!(parse("extrude"), Ok(Command::Extrude(None)));
+        assert_eq!(parse("inset 1.5"), Ok(Command::Inset(Some(1.5))));
+        assert_eq!(parse("cut"), Ok(Command::LoopCut(1)));
+        assert_eq!(parse("cut 3"), Ok(Command::LoopCut(3)));
+        assert!(parse("cut 1.5").is_err());
+        assert_eq!(parse("weld"), Ok(Command::Weld(0.01)));
+        assert_eq!(parse("smooth 2"), Ok(Command::Smooth(2)));
+        assert!(parse("smooth 9").is_err());
+        assert_eq!(parse("edit"), Ok(Command::Edit));
     }
 
     #[test]

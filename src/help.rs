@@ -69,7 +69,7 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "Objects",
         &[
-            ("Tab / Shift+Tab", "select the next / previous object"),
+            ("] / [", "select the next / previous object"),
             ("Q", "back to selecting"),
             ("Esc", "deselect, or stop measuring"),
             ("M", "measure: click two points"),
@@ -78,6 +78,27 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("B", "put it on the floor, in the middle"),
             ("Delete", "remove"),
             ("Ctrl+Z / Ctrl+Shift+Z", "undo / redo"),
+        ],
+    ),
+    (
+        "Edit mode (points, edges, faces)",
+        &[
+            ("Tab", "edit the selected object, or finish"),
+            ("1 / 2 / 3", "pick points / edges / faces"),
+            ("Click, Shift+click", "select, add or remove"),
+            ("A", "select all, or nothing"),
+            ("B, then drag", "box select (Shift adds)"),
+            ("W / E / R", "move / rotate / scale the selection"),
+            ("Shift+E", "extrude: pull faces or edges out"),
+            ("Shift+I", "inset: shrink faces into themselves"),
+            ("L", "loop cut across the selected edge"),
+            ("K", "knife: cut between two points or edges"),
+            ("Shift+M", "merge points into one"),
+            ("Shift+F", "fill a hole, or make a face"),
+            ("Shift+B", "bridge two faces: a hole through"),
+            ("Shift+S", "smooth: round it off"),
+            ("X or Delete", "delete the selection"),
+            ("Esc", "select nothing; again to finish"),
         ],
     ),
     (
@@ -102,6 +123,14 @@ for. It shows see-through, can be measured, and is never exported.
 To check a downloaded model against the real thing: measure something \
 on it (M, then two clicks), then type fix and the size your caliper \
 reads, e.g. fix 31.5. The whole model scales to match.
+
+Edit mode works like Blender's: Tab in, pick points, edges or faces, \
+and change the shape. In edit mode 1 2 3 pick what to select, so use 7, \
+9 and 0 (or view front) to change the view. Every tool takes a typed \
+number too: Shift+E then 5 and Enter pulls faces out exactly 5 mm.
+
+A hole through a part: select the top and bottom faces (Shift+click; 9 \
+shows the other side), inset them (Shift+I), then bridge (Shift+B).
 
 Blender's OBJ files are Y up; tres-diez turns them Z up on the way in \
 and back on the way out.";

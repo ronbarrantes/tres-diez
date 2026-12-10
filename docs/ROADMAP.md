@@ -30,13 +30,16 @@ precision.
    and torus with exact sizes (Shift+A or `box 40 20 5`); W / E / R to
    move, rotate and scale with the pointer, X / Y / Z axis locks, typed
    amounts and Ctrl snapping.
-2. [ ] **Edit mode.** Select vertices, edges or faces (click, box select);
-   move them with W / E / R; extrude; loop cut and knife; merge vertices
-   and bridge edges; fill holes and make faces; bevel edges and corners;
-   subdivide and smooth.
-3. [ ] **Booleans:** join, cut and hollow solid shapes.
-4. [ ] Save and reopen a scene; the browser keeps the last one.
-5. [ ] Settings that stick: canvas size, scroll mode.
+2. [x] **Edit mode** (v0.3). Tab in; select points, edges or faces
+   (click, Shift+click, A, B box select); move them with W / E / R;
+   extrude, inset, loop cut, knife, merge, weld, fill holes and make
+   faces, bridge two faces (holes through), smooth and subdivide, relax,
+   flip. Every tool takes a typed number.
+3. [ ] **Bevel:** round or chamfer edges and corners, with a typed width
+   and number of segments.
+4. [ ] **Booleans:** join, cut and hollow solid shapes.
+5. [ ] Save and reopen a scene; the browser keeps the last one.
+6. [ ] Settings that stick: canvas size, scroll mode.
 
 ## Phase 3: built for printing
 
