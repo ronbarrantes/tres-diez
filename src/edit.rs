@@ -1392,9 +1392,9 @@ pub fn bevel(poly: &PolyMesh, edges: &BTreeSet<Edge>, width: f32, segments: u32)
     let bend = |f: usize, g: usize| poly.normal(f).dot(poly.normal(g)).clamp(-1.0, 1.0).acos();
     // Faces lose their bevelled corners.
     let mut faces: Vec<Vec<u32>> = Vec::new();
-    for f in 0..poly.faces.len() {
+    for (f, corners) in poly.faces.iter().enumerate() {
         let mut face = Vec::new();
-        for &v in &poly.faces[f] {
+        for &v in corners {
             if fans.contains_key(&v) {
                 face.extend(points_of(f, v));
             } else {
