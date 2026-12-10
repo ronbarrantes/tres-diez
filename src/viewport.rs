@@ -8,6 +8,10 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke};
 use glam::{Mat4, Vec2, Vec3};
 
 use crate::app::{App, ScrollMode};
+use crate::edit::{Elem, Pick};
+use crate::edit_mode::Drawn;
+use crate::mesh::Mesh;
+use crate::poly::PolyMesh;
 use crate::render::{Frame, Item, Line};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,6 +33,12 @@ const SELECTED: [f32; 4] = [0.96, 0.64, 0.32, 1.0];
 const REFERENCE: [f32; 4] = [0.42, 0.78, 0.92, 0.28];
 const REFERENCE_SELECTED: [f32; 4] = [0.96, 0.7, 0.4, 0.38];
 const MEASURE: [f32; 4] = [1.0, 0.86, 0.25, 1.0];
+const WIRE: [f32; 4] = [0.1, 0.11, 0.13, 1.0];
+const PICKED: [f32; 4] = [1.0, 0.55, 0.15, 1.0];
+const PICKED_FACE: [f32; 4] = [0.98, 0.7, 0.42, 1.0];
+/// Above this many corners × triangles, hidden corners aren't worked out
+/// every frame (it would be slow); only selected ones are drawn.
+const DOTS_BUDGET: usize = 4_000_000;
 
 /// Maps world points to screen points and back, for this frame.
 struct Projector {
@@ -154,8 +164,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
+    let boxing = app.edit.as_ref().is_some_and(|e| e.boxing);
+    if boxing && response.drag_started_by(egui::PointerButton::Primary) {
+        if let Some(e) = &mut app.edit {
+            e.box_from = response.interact_pointer_pos();
+        }
+    }
+    let box_from = app.edit.as_ref().and_then(|e| e.box_from);
     let drag = response.drag_delta();
-    if drag != egui::Vec2::ZERO {
+    if drag != egui::Vec2::ZERO && box_from.is_none() {
         let shift = ui.input(|i| i.modifiers.shift);
         let pan = response.dragged_by(egui::PointerButton::Secondary)
             || response.dragged_by(egui::PointerButton::Middle)
@@ -182,6 +199,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .or_else(|| ui.input(|i| i.pointer.latest_pos()))
         .map(|p| Vec2::new(p.x, p.y));
     let mut transforming = false;
+    if app.edit.as_ref().is_some_and(|e| e.inset.is_some()) {
+        transforming = true;
+        let mm = crate::transform::camera_mm_per_point(&app.camera, rect.height());
+        app.update_inset(pointer, mm);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        if response.clicked() {
+            app.apply_inset();
+        } else if response.secondary_clicked() {
+            app.cancel_inset();
+        }
+    }
     if let Some(t) = app.transform.as_mut() {
         transforming = true;
         if t.start.is_none() {
@@ -196,6 +224,50 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.cancel_transform();
         }
     }
+    if app.edit.is_some() {
+        app.update_edit_preview();
+    }
+
+    // ----- Edit mode: hovering, clicking, box select -----
+    let editing = app.edit.is_some() && app.tool == Tool::Select && !transforming;
+    let mut box_area = None;
+    if let Some(from) = box_from {
+        let to = response
+            .interact_pointer_pos()
+            .or_else(|| ui.input(|i| i.pointer.latest_pos()))
+            .unwrap_or(from);
+        let area = Rect::from_two_pos(from, to);
+        box_area = Some(area);
+        if response.drag_stopped() || !ui.input(|i| i.pointer.any_down()) {
+            let add = ui.input(|i| i.modifiers.shift);
+            let picks = edit_in_box(app, &proj, area);
+            if let Some(e) = &mut app.edit {
+                if !add {
+                    e.sel.clear();
+                }
+                for p in picks {
+                    match p {
+                        Pick::Point(v) => e.sel.points.insert(v),
+                        Pick::Edge(x) => e.sel.edges.insert(x),
+                        Pick::Face(f) => e.sel.faces.insert(f),
+                    };
+                }
+                e.box_from = None;
+                e.boxing = false;
+                let n = e.sel.count();
+                let what = e.sel.mode.label();
+                app.say(format!("{n} {what} selected"));
+            }
+        }
+    }
+    let hover = if editing && box_from.is_none() {
+        response.hover_pos().and_then(|p| edit_pick(app, &proj, p))
+    } else {
+        None
+    };
+    if let Some(e) = &mut app.edit {
+        e.hover = hover;
+    }
 
     // ----- Clicking -----
     let hover = if matches!(app.tool, Tool::Measure { .. }) {
@@ -206,7 +278,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         None
     };
-    if response.clicked() && !transforming {
+    if response.clicked() && editing {
+        let add = ui.input(|i| i.modifiers.shift);
+        let pick = response
+            .interact_pointer_pos()
+            .and_then(|p| edit_pick(app, &proj, p));
+        if let Some(e) = &mut app.edit {
+            e.sel.click(pick, add);
+            let n = e.sel.count();
+            let what = e.sel.mode.label();
+            app.say(format!("{n} {what} selected"));
+        }
+    } else if response.clicked() && !transforming {
         if let Some(at) = response.interact_pointer_pos() {
             let picked = pick(app, &proj, aspect, at);
             match app.tool {
@@ -245,8 +328,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // ----- Drawing -----
     let mut items = Vec::new();
+    let mut lines = canvas_lines(app.canvas.size);
+    let editing_object = app.edit.as_ref().map(|e| e.object);
+    if editing_object.is_some() {
+        edit_drawing(app, &mut items, &mut lines);
+    }
     for (i, o) in app.scene.objects.iter().enumerate() {
-        if !o.visible {
+        if !o.visible || editing_object == Some(i) {
             continue;
         }
         let selected = app.scene.selected == Some(i);
@@ -267,8 +355,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             model,
         });
     }
-    let mut lines = canvas_lines(app.canvas.size);
-    if let Some(o) = app.scene.selected().filter(|o| o.visible) {
+    if let Some(o) = app
+        .scene
+        .selected()
+        .filter(|o| o.visible && editing_object.is_none())
+    {
         if let (Some((lo, hi)), None) = (o.mesh.bounds(), &app.transform) {
             box_lines(&mut lines, lo, hi, [0.96, 0.64, 0.32, 0.45], false);
         }
@@ -393,7 +484,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         Color32::from_gray(140),
     );
     axis_gizmo(&painter, app, rect);
+    if app.edit.is_some() {
+        edit_marks(app, &proj, &painter);
+    }
+    if let Some(area) = box_area {
+        painter.rect_stroke(
+            area,
+            0.0,
+            Stroke::new(1.0, Color32::from_rgb(255, 170, 80)),
+            egui::StrokeKind::Inside,
+        );
+    }
 
+    if let Some(e) = &app.edit {
+        painter.text(
+            rect.right_top() + egui::vec2(-10.0, 8.0),
+            egui::Align2::RIGHT_TOP,
+            format!(
+                "EDIT  ·  {}  ·  {} selected",
+                e.sel.mode.label(),
+                e.sel.count()
+            ),
+            egui::FontId::proportional(13.0),
+            Color32::from_rgb(255, 170, 80),
+        );
+    }
     if app.scene.objects.is_empty() {
         painter.text(
             rect.center(),
@@ -524,5 +639,246 @@ fn box_lines(lines: &mut Vec<Line>, lo: Vec3, hi: Vec3, color: [f32; 4], on_top:
             color,
             on_top,
         });
+    }
+}
+
+// ----- Edit mode -----
+
+/// The model on screen in edit mode: the preview while moving, or the
+/// object's own.
+fn shown(app: &App) -> Option<(Arc<PolyMesh>, Arc<Mesh>, u64)> {
+    let e = app.edit.as_ref()?;
+    if let Some(p) = &e.preview {
+        if app.transform.is_some() || e.inset.is_some() {
+            return Some((Arc::clone(&p.poly), Arc::clone(&p.mesh), p.id));
+        }
+    }
+    let o = app.scene.objects.get(e.object)?;
+    Some((Arc::clone(&o.poly), Arc::clone(&o.mesh), o.mesh_id))
+}
+
+/// Can the camera see this point on the model (not hidden behind it)?
+fn seen(mesh: &Mesh, proj: &Projector, p: Vec3, slack: f32) -> bool {
+    let Some(s) = proj.to_screen(p) else {
+        return false;
+    };
+    let (origin, dir) = crate::transform::Screen::ray(proj, Vec2::new(s.x, s.y));
+    let t = (p - origin).dot(dir);
+    mesh.ray_hit(origin, dir).is_none_or(|h| h.t >= t - slack)
+}
+
+fn slack(mesh: &Mesh) -> f32 {
+    mesh.size().max_element() * 1e-3 + 1e-4
+}
+
+/// The point, edge or face under the pointer, nearest first, and only
+/// ones the camera can see.
+fn edit_pick(app: &App, proj: &Projector, at: Pos2) -> Option<Pick> {
+    let e = app.edit.as_ref()?;
+    let o = app.scene.objects.get(e.object)?;
+    let (poly, mesh) = (&o.poly, &o.mesh);
+    let slack = slack(mesh);
+    match e.sel.mode {
+        Elem::Point => {
+            let mut near: Vec<(f32, u32)> = poly
+                .positions
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &p)| Some((proj.to_screen(p)?.distance(at), i as u32)))
+                .filter(|(d, _)| *d <= SNAP)
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            near.into_iter()
+                .take(24)
+                .find(|&(_, v)| seen(mesh, proj, poly.positions[v as usize], slack))
+                .map(|(_, v)| Pick::Point(v))
+        }
+        Elem::Edge => {
+            let mut near: Vec<(f32, Vec3, (u32, u32))> = poly
+                .edges()
+                .into_iter()
+                .filter_map(|(a, b)| {
+                    let (pa, pb) = (poly.positions[a as usize], poly.positions[b as usize]);
+                    let (sa, sb) = (proj.to_screen(pa)?, proj.to_screen(pb)?);
+                    let along = sb - sa;
+                    let t = ((at - sa).dot(along) / along.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                    let d = (sa + along * t).distance(at);
+                    (d <= SNAP * 0.8).then(|| (d, pa.lerp(pb, t), (a, b)))
+                })
+                .collect();
+            near.sort_by(|a, b| a.0.total_cmp(&b.0));
+            near.into_iter()
+                .take(24)
+                .find(|(_, p, _)| seen(mesh, proj, *p, slack))
+                .map(|(_, _, e)| Pick::Edge(e))
+        }
+        Elem::Face => {
+            let aspect = proj.rect.width() / proj.rect.height().max(1.0);
+            let (origin, dir) = app.camera.ray(proj.to_ndc(at), aspect);
+            let hit = mesh.ray_hit(origin, dir)?;
+            o.face_of.get(hit.triangle).map(|&f| Pick::Face(f as usize))
+        }
+    }
+}
+
+/// Everything of the current kind inside a box on screen that the camera
+/// can see.
+fn edit_in_box(app: &App, proj: &Projector, area: Rect) -> Vec<Pick> {
+    let Some(e) = app.edit.as_ref() else {
+        return Vec::new();
+    };
+    let Some(o) = app.scene.objects.get(e.object) else {
+        return Vec::new();
+    };
+    let (poly, mesh) = (&o.poly, &o.mesh);
+    let slack = slack(mesh);
+    let inside = |p: Vec3| proj.to_screen(p).is_some_and(|s| area.contains(s));
+    let ok = |p: Vec3| inside(p) && seen(mesh, proj, p, slack);
+    match e.sel.mode {
+        Elem::Point => (0..poly.positions.len() as u32)
+            .filter(|&v| ok(poly.positions[v as usize]))
+            .map(Pick::Point)
+            .collect(),
+        Elem::Edge => poly
+            .edges()
+            .into_iter()
+            .filter(|&(a, b)| {
+                let (pa, pb) = (poly.positions[a as usize], poly.positions[b as usize]);
+                inside(pa) && inside(pb) && seen(mesh, proj, (pa + pb) / 2.0, slack)
+            })
+            .map(Pick::Edge)
+            .collect(),
+        Elem::Face => (0..poly.faces.len())
+            .filter(|&f| ok(poly.centre(f)))
+            .map(Pick::Face)
+            .collect(),
+    }
+}
+
+/// The edited object, its edges, and the selected faces on top.
+fn edit_drawing(app: &mut App, items: &mut Vec<Item>, lines: &mut Vec<Line>) {
+    let Some((poly, mesh, id)) = shown(app) else {
+        return;
+    };
+    let Some(e) = app.edit.as_mut() else {
+        return;
+    };
+    let fresh = e
+        .drawn
+        .as_ref()
+        .is_some_and(|d| d.mesh_id == id && d.sel == e.sel);
+    if !fresh {
+        let faces = e.sel.face_set(&poly);
+        let mut overlay = PolyMesh {
+            positions: poly.positions.clone(),
+            faces: faces.iter().map(|&f| poly.faces[f].clone()).collect(),
+        };
+        // Faces with nothing selected would make an empty mesh; fine.
+        overlay.faces.retain(|f| f.len() >= 3);
+        let picked = e.sel.edge_set(&poly);
+        let at = |v: u32| poly.positions[v as usize];
+        let all = poly.edges();
+        e.drawn = Some(Drawn {
+            mesh_id: id,
+            sel: e.sel.clone(),
+            faces: Arc::new(overlay.triangulate()),
+            faces_id: crate::scene::next_mesh_id(),
+            edges: all.iter().map(|&(a, b)| (at(a), at(b))).collect(),
+            selected_edges: picked
+                .iter()
+                .filter(|e| all.contains(e))
+                .map(|&(a, b)| (at(a), at(b)))
+                .collect(),
+        });
+    }
+    let Some(d) = &e.drawn else {
+        return;
+    };
+    let o = &app.scene.objects[e.object];
+    let color = if o.reference { REFERENCE } else { PART };
+    items.push(Item {
+        id,
+        mesh,
+        color,
+        model: Mat4::IDENTITY,
+    });
+    if !d.faces.triangles.is_empty() && e.sel.mode == Elem::Face {
+        items.push(Item {
+            id: d.faces_id,
+            mesh: Arc::clone(&d.faces),
+            color: PICKED_FACE,
+            model: Mat4::IDENTITY,
+        });
+    }
+    for &(a, b) in &d.edges {
+        lines.push(Line {
+            a,
+            b,
+            color: WIRE,
+            on_top: false,
+        });
+    }
+    for &(a, b) in &d.selected_edges {
+        lines.push(Line {
+            a,
+            b,
+            color: PICKED,
+            on_top: false,
+        });
+    }
+}
+
+/// Dots on the corners, and what's under the pointer, drawn over the view.
+fn edit_marks(app: &App, proj: &Projector, painter: &egui::Painter) {
+    let Some((poly, mesh, _)) = shown(app) else {
+        return;
+    };
+    let Some(e) = app.edit.as_ref() else {
+        return;
+    };
+    let orange = Color32::from_rgb(255, 140, 40);
+    let slack = slack(&mesh);
+    if e.sel.mode == Elem::Point {
+        let check = poly.positions.len() * mesh.triangles.len() <= DOTS_BUDGET;
+        for (i, &p) in poly.positions.iter().enumerate() {
+            let picked = e.sel.points.contains(&(i as u32));
+            if !picked && !check {
+                continue;
+            }
+            if check && !seen(&mesh, proj, p, slack) {
+                continue;
+            }
+            if let Some(s) = proj.to_screen(p) {
+                if picked {
+                    painter.circle_filled(s, 4.0, orange);
+                } else {
+                    painter.circle_filled(s, 2.5, Color32::from_gray(20));
+                }
+            }
+        }
+    }
+    let white = Stroke::new(2.0, Color32::WHITE);
+    let screen = |v: u32| proj.to_screen(poly.positions.get(v as usize).copied()?);
+    match e.hover {
+        Some(Pick::Point(v)) => {
+            if let Some(s) = screen(v) {
+                painter.circle_stroke(s, 6.0, white);
+            }
+        }
+        Some(Pick::Edge((a, b))) => {
+            if let (Some(sa), Some(sb)) = (screen(a), screen(b)) {
+                painter.line_segment([sa, sb], white);
+            }
+        }
+        Some(Pick::Face(f)) => {
+            if let Some(face) = poly.faces.get(f) {
+                let pts: Option<Vec<Pos2>> = face.iter().map(|&v| screen(v)).collect();
+                if let Some(mut pts) = pts {
+                    pts.push(pts[0]);
+                    painter.add(egui::Shape::line(pts, Stroke::new(1.5, Color32::WHITE)));
+                }
+            }
+        }
+        None => {}
     }
 }

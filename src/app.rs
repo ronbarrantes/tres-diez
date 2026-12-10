@@ -9,6 +9,8 @@ use glam::{Mat4, Vec2, Vec3};
 
 use crate::camera::{Camera, View};
 use crate::commands::{self, Axis, Command};
+use crate::edit::Elem;
+use crate::edit_mode::EditState;
 use crate::formats::{self, Format};
 use crate::render::Renderer;
 use crate::scene::Scene;
@@ -45,6 +47,10 @@ pub struct App {
     pub camera: Camera,
     pub canvas: Canvas,
     pub tool: Tool,
+    /// Edit mode, when on: points, edges and faces of the selected object.
+    pub edit: Option<EditState>,
+    /// What edit mode picks; kept between visits.
+    pub edit_mode: Elem,
     /// A move, turn or scale in progress, and what it would do now.
     pub transform: Option<Transform>,
     pub preview: (Mat4, String),
@@ -94,6 +100,8 @@ impl App {
             camera: Camera::default(),
             canvas: Canvas::default(),
             tool: Tool::Select,
+            edit: None,
+            edit_mode: Elem::Face,
             transform: None,
             preview: (Mat4::IDENTITY, String::new()),
             snap: false,
@@ -239,7 +247,11 @@ impl App {
 
     /// Changes the selected object, with undo. Fails nicely when nothing is
     /// selected.
-    fn change_selected(&mut self, what: &str, f: impl FnOnce(&mut crate::scene::Object)) -> bool {
+    pub(crate) fn change_selected(
+        &mut self,
+        what: &str,
+        f: impl FnOnce(&mut crate::scene::Object),
+    ) -> bool {
         if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
             self.scene.selected = Some(0);
         }
@@ -271,13 +283,16 @@ impl App {
         })
     }
 
-    fn selected_report(&self) -> String {
+    pub(crate) fn selected_report(&self) -> String {
         self.scene.selected().map_or(String::new(), |o| {
             format!("{}: {} mm", o.name, dims(o.mesh.size()))
         })
     }
 
     pub fn run(&mut self, ctx: &egui::Context, command: Command) {
+        if self.run_edit(&command) {
+            return;
+        }
         match command {
             Command::Open => self.open_dialog(ctx),
             Command::Add(shape) => {
@@ -450,10 +465,35 @@ impl App {
                 }
             }
             Command::Help => self.show_help = true,
+            // Handled by run_edit.
+            Command::Edit
+            | Command::SelectAll
+            | Command::Extrude(_)
+            | Command::Inset(_)
+            | Command::LoopCut(_)
+            | Command::Knife
+            | Command::Merge
+            | Command::Weld(_)
+            | Command::Fill
+            | Command::Bridge
+            | Command::Subdivide(_)
+            | Command::Smooth(_)
+            | Command::Relax(_)
+            | Command::Flip => {}
         }
     }
 
     fn frame(&mut self) {
+        if let (Some(poly), Some(e)) = (self.edit_poly(), &self.edit) {
+            let points = e.sel.point_set(&poly);
+            let ps = points.iter().map(|&v| poly.positions[v as usize]);
+            if let Some((lo, hi)) = ps.fold(None, |acc: Option<(Vec3, Vec3)>, p| {
+                Some(acc.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+            }) {
+                let pad = Vec3::splat(2.0);
+                return self.camera.frame(lo - pad, hi + pad);
+            }
+        }
         let target = match self.scene.selected().filter(|o| o.visible) {
             Some(o) => o.mesh.bounds(),
             None => self.scene.bounds(),
@@ -475,6 +515,9 @@ impl App {
     /// Starts moving, turning or scaling the selected object with the
     /// pointer (W, E, R).
     pub fn start_transform(&mut self, kind: Kind) {
+        if self.edit.is_some() {
+            return self.start_edit_transform(kind);
+        }
         if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
             self.scene.selected = Some(0);
         }
@@ -495,7 +538,18 @@ impl App {
         };
         let (m, text) = std::mem::replace(&mut self.preview, (Mat4::IDENTITY, String::new()));
         if m == Mat4::IDENTITY {
-            return self.say(format!("{}: nothing changed", t.kind.label()));
+            if t.extrude {
+                // An extrude that went nowhere would leave faces inside.
+                self.cancel_edit_transform(&t);
+                return self.say("Extrude: nothing changed");
+            }
+            if let Some(e) = &mut self.edit {
+                e.preview = None;
+            }
+            return self.say(format!("{}: nothing changed", t.label()));
+        }
+        if self.edit.is_some() {
+            return self.apply_edit_transform(m, &text);
         }
         self.scene.checkpoint();
         if let Some(o) = self.scene.selected_mut() {
@@ -506,7 +560,8 @@ impl App {
 
     pub fn cancel_transform(&mut self) {
         if let Some(t) = self.transform.take() {
-            self.say(format!("{} cancelled", t.kind.label()));
+            self.cancel_edit_transform(&t);
+            self.say(format!("{} cancelled", t.label()));
         }
     }
 
@@ -558,10 +613,12 @@ impl App {
     // ----- Keys -----
 
     fn keys(&mut self, ctx: &egui::Context) {
-        for back in std::mem::take(&mut self.tabs) {
-            self.scene.cycle(!back);
-            let report = self.selected_report();
-            self.say(report);
+        let tabs = std::mem::take(&mut self.tabs);
+        if !tabs.is_empty() && self.transform.is_none() && !self.export_open {
+            self.cancel_inset();
+            if tabs.len() % 2 == 1 {
+                self.toggle_edit();
+            }
         }
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -597,8 +654,21 @@ impl App {
         if self.transform.is_some() {
             return self.transform_keys(ctx);
         }
+        if self.edit.as_ref().is_some_and(|e| e.inset.is_some()) {
+            return self.inset_keys(ctx);
+        }
         if self.show_add {
             return;
+        }
+        if self.edit.is_some() && self.edit_keys(ctx) {
+            return;
+        }
+        for (key, forward) in [(Key::CloseBracket, true), (Key::OpenBracket, false)] {
+            if pressed(none, key) && self.edit.is_none() {
+                self.scene.cycle(forward);
+                let report = self.selected_report();
+                self.say(report);
+            }
         }
         if pressed(Modifiers::SHIFT, Key::A) {
             self.show_add = true;
@@ -687,7 +757,7 @@ impl App {
         if pressed(none, Key::M) {
             self.run(ctx, Command::Measure);
         }
-        if pressed(none, Key::H) {
+        if pressed(none, Key::H) && self.edit.is_none() {
             self.run(ctx, Command::Hide);
         }
         if pressed(none, Key::B) {
@@ -800,6 +870,31 @@ impl App {
                     ui.close();
                 }
             });
+            ui.menu_button("Edit", |ui| {
+                let label = if self.edit.is_some() {
+                    "Finish editing   Tab"
+                } else {
+                    "Edit points, edges, faces   Tab"
+                };
+                if ui.button(label).clicked() {
+                    self.run(&ctx, Command::Edit);
+                    ui.close();
+                }
+                ui.separator();
+                for (text, command) in edit_tools() {
+                    if ui.button(text).clicked() {
+                        self.run(&ctx, command);
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                for (text, command) in whole_tools() {
+                    if ui.button(text).clicked() {
+                        self.run(&ctx, command);
+                        ui.close();
+                    }
+                }
+            });
             ui.menu_button("Help", |ui| {
                 if ui.button("Keys and commands   F1").clicked() {
                     self.show_help = true;
@@ -869,6 +964,29 @@ impl App {
         };
         ui.separator();
         ui.heading(&o.name);
+        if let Some(e) = &self.edit {
+            let poly = &o.poly;
+            ui.label(
+                RichText::new(format!(
+                    "Editing: {} {} selected",
+                    e.sel.count(),
+                    e.sel.mode.label()
+                ))
+                .color(Color32::from_rgb(255, 170, 80)),
+            );
+            if let Some(c) = crate::edit_mode::centre_of(poly, &e.sel.point_set(poly)) {
+                ui.label(format!("Middle {} mm", dims_signed(c)));
+            }
+            ui.label(
+                RichText::new(format!(
+                    "{} points, {} edges, {} faces",
+                    poly.positions.len(),
+                    poly.edges().len(),
+                    poly.faces.len()
+                ))
+                .weak(),
+            );
+        }
         let size = o.mesh.size();
         egui::Grid::new("info").num_columns(2).show(ui, |ui| {
             ui.label("Size");
@@ -1024,13 +1142,24 @@ impl App {
                 }
             }
         });
-        let live = self.transform.as_ref().map(|t| {
-            let typed = if t.typed.is_empty() {
+        let insetting = self.edit.as_ref().and_then(|e| e.inset.as_ref());
+        let live = insetting.map(|i| {
+            let typed = if i.typed.is_empty() {
                 String::new()
             } else {
-                format!("   typed: {}", t.typed)
+                format!("   typed: {}", i.typed)
             };
             format!("{}{typed}", self.preview.1)
+        });
+        let live = live.or_else(|| {
+            self.transform.as_ref().map(|t| {
+                let typed = if t.typed.is_empty() {
+                    String::new()
+                } else {
+                    format!("   typed: {}", t.typed)
+                };
+                format!("{}{typed}", self.preview.1)
+            })
         });
         ui.horizontal(|ui| match (&live, &self.status) {
             (Some(text), _) => {
@@ -1061,9 +1190,19 @@ impl App {
                 Kind::Rotate => "Circle the pointer around it",
                 Kind::Scale => "Pointer away or towards it",
             };
+            let what = if t.extrude {
+                "Move the pointer to pull it out"
+            } else {
+                what
+            };
             return format!(
                 "{what}  ·  X Y Z lock an axis  ·  type a number  ·  Ctrl snap  ·  Enter or click apply  ·  Esc cancel"
             );
+        }
+        if self.tool == Tool::Select {
+            if let Some(h) = self.edit_hints() {
+                return h;
+            }
         }
         match self.tool {
             Tool::Measure { first: None } => {
@@ -1071,10 +1210,10 @@ impl App {
             }
             Tool::Measure { first: Some(_) } => "Click the second point  ·  Esc stop".into(),
             Tool::Select if self.scene.selected.is_some() => {
-                "W move  ·  E rotate  ·  R scale  ·  B on floor  ·  M measure  ·  Shift+R reference  ·  H hide  ·  Del remove  ·  Space command  ·  F1 help".into()
+                "Tab edit  ·  W move  ·  E rotate  ·  R scale  ·  B on floor  ·  M measure  ·  Shift+R reference  ·  H hide  ·  Del remove  ·  Space command  ·  F1 help".into()
             }
             Tool::Select => {
-                "Shift+A add a shape  ·  Ctrl+O open  ·  Ctrl+E export  ·  Arrows orbit  ·  1 3 7 views  ·  F frame  ·  Tab select  ·  Space command  ·  F1 help".into()
+                "Shift+A add a shape  ·  Ctrl+O open  ·  Ctrl+E export  ·  Arrows orbit  ·  1 3 7 views  ·  F frame  ·  ] next object  ·  Space command  ·  F1 help".into()
             }
         }
     }
@@ -1162,12 +1301,23 @@ impl App {
             self.run(&ui.ctx().clone(), Command::Measure);
         }
         ui.separator();
-        if ui
-            .button("Add")
-            .on_hover_text("Add a shape (Shift+A)")
-            .clicked()
-        {
-            self.show_add = true;
+        if self.edit.is_some() {
+            self.edit_toolbar(ui);
+        } else {
+            if ui
+                .button("Add")
+                .on_hover_text("Add a shape (Shift+A)")
+                .clicked()
+            {
+                self.show_add = true;
+            }
+            if ui
+                .button("Edit")
+                .on_hover_text("Edit points, edges and faces (Tab)")
+                .clicked()
+            {
+                self.run(&ui.ctx().clone(), Command::Edit);
+            }
         }
         // While moving, axis buttons for mouse and pen.
         if let Some(t) = self.transform.as_mut() {
@@ -1187,6 +1337,82 @@ impl App {
             } else if ui.button("Cancel").clicked() {
                 self.cancel_transform();
             }
+        }
+    }
+
+    /// Edit mode's buttons: what to pick, and the tools.
+    fn edit_toolbar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        for (mode, text, key) in [
+            (Elem::Point, "Points", "1"),
+            (Elem::Edge, "Edges", "2"),
+            (Elem::Face, "Faces", "3"),
+        ] {
+            if ui
+                .selectable_label(self.edit_mode == mode, text)
+                .on_hover_text(format!("Select {} ({key})", mode.label()))
+                .clicked()
+            {
+                self.set_elem(mode);
+            }
+        }
+        let boxing = self.edit.as_ref().is_some_and(|e| e.boxing);
+        if ui
+            .selectable_label(boxing, "Box")
+            .on_hover_text("Drag a box to select in (B)")
+            .clicked()
+        {
+            if let Some(e) = &mut self.edit {
+                e.boxing = !e.boxing;
+            }
+        }
+        ui.separator();
+        for (text, tip, command) in [
+            (
+                "Extrude",
+                "Pull faces or edges out (Shift+E)",
+                Command::Extrude(None),
+            ),
+            (
+                "Inset",
+                "Shrink faces into themselves (Shift+I)",
+                Command::Inset(None),
+            ),
+            (
+                "Loop cut",
+                "Cut round across an edge (L)",
+                Command::LoopCut(1),
+            ),
+            (
+                "Knife",
+                "Cut between two points or edges (K)",
+                Command::Knife,
+            ),
+            ("Merge", "Merge points into one (Shift+M)", Command::Merge),
+            (
+                "Fill",
+                "Fill holes, or make a face (Shift+F)",
+                Command::Fill,
+            ),
+            (
+                "Bridge",
+                "Join two faces with a tube (Shift+B)",
+                Command::Bridge,
+            ),
+            ("Smooth", "Round it off (Shift+S)", Command::Smooth(1)),
+            ("Delete", "Delete the selection (X)", Command::Delete),
+        ] {
+            if ui.button(text).on_hover_text(tip).clicked() {
+                self.run(&ctx, command);
+            }
+        }
+        ui.separator();
+        if ui
+            .button("Done")
+            .on_hover_text("Back to objects (Tab)")
+            .clicked()
+        {
+            self.run(&ctx, Command::Edit);
         }
     }
 
@@ -1330,7 +1556,9 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.take_dropped_and_picked(&ctx);
+        self.check_edit();
         self.keys(&ctx);
+        self.check_edit();
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
@@ -1373,4 +1601,30 @@ fn dims_short(v: Vec3) -> String {
 
 fn dims_signed(v: Vec3) -> String {
     format!("x {:.2}, y {:.2}, z {:.2}", v.x, v.y, v.z)
+}
+
+/// Edit mode's tools, for the menu.
+fn edit_tools() -> [(&'static str, Command); 9] {
+    [
+        ("Select all / none   A", Command::SelectAll),
+        ("Extrude   Shift+E", Command::Extrude(None)),
+        ("Inset   Shift+I", Command::Inset(None)),
+        ("Loop cut   L", Command::LoopCut(1)),
+        ("Knife   K", Command::Knife),
+        ("Merge points   Shift+M", Command::Merge),
+        ("Bridge two faces   Shift+B", Command::Bridge),
+        ("Relax points", Command::Relax(3)),
+        ("Delete   X", Command::Delete),
+    ]
+}
+
+/// Tools for the whole object (or, in edit mode, also the selection).
+fn whole_tools() -> [(&'static str, Command); 5] {
+    [
+        ("Fill holes / make face   Shift+F", Command::Fill),
+        ("Smooth (round off)   Shift+S", Command::Smooth(1)),
+        ("Subdivide (same shape)", Command::Subdivide(1)),
+        ("Weld close points", Command::Weld(0.01)),
+        ("Flip inside out", Command::Flip),
+    ]
 }

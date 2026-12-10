@@ -5,9 +5,10 @@ from a laptop keyboard and trackpad, on Windows, Mac, Linux and in the
 browser. ("Tres D" sounds like 3D.)
 
 Right now it has starting shapes, move / rotate / scale with exact
-numbers, measuring, and STL / 3MF / OBJ in and out. Editing shapes
-(extrude, cut, bevel, smooth) comes next: see the
-[roadmap](docs/ROADMAP.md) and the [vision](docs/VISION.md).
+numbers, an edit mode like Blender's (extrude, inset, loop cut, knife,
+merge, fill, bridge, smooth), measuring, and STL / 3MF / OBJ in and out.
+Bevel and booleans come next: see the [roadmap](docs/ROADMAP.md) and the
+[vision](docs/VISION.md).
 
 ## Download
 
@@ -15,8 +16,7 @@ numbers, measuring, and STL / 3MF / OBJ in and out. Editing shapes
 | --- | --- | --- |
 | **[tres-diez-windows-x86_64.zip](https://github.com/ronbarrantes/tres-diez/releases/latest/download/tres-diez-windows-x86_64.zip)** | **[tres-diez-macos-arm64.app.zip](https://github.com/ronbarrantes/tres-diez/releases/latest/download/tres-diez-macos-arm64.app.zip)** | **[tres-diez-linux-x86_64.tar.gz](https://github.com/ronbarrantes/tres-diez/releases/latest/download/tres-diez-linux-x86_64.tar.gz)** |
 
-These appear once the first version is merged into `main`. The app isn't
-signed, so the first time:
+The app isn't signed, so the first time:
 
 - **Windows:** "Windows protected your PC": **More info**, then **Run
   anyway**.
@@ -59,6 +59,39 @@ Like Maya: **W** moves, **E** rotates, **R** scales the selected object
 - Hold **Ctrl** to snap: whole mm, 15° steps, tenths.
 - **Enter** or a click applies, **Esc** or a right-click cancels.
 
+### Edit mode: points, edges, faces
+
+**Tab** edits the selected object (or click **Edit**); Tab again
+finishes. It works like Blender's.
+
+- **1**, **2**, **3** pick what clicks select: points, edges or faces.
+  **Shift+click** adds or removes, **A** selects all or nothing, **B**
+  then a drag selects everything in a box.
+- **W**, **E**, **R** move, rotate and scale the selection, with axis
+  locks and typed numbers as above.
+- The tools, also on the left and in the **Edit** menu. Each takes a
+  typed number, or a command like `extrude 5`:
+
+| Key | Tool | Does |
+| --- | --- | --- |
+| Shift+E | extrude | pulls faces out (or edges into new faces); type how far |
+| Shift+I | inset | shrinks faces into themselves, with a ring around |
+| L | loop cut | cuts all the way round across the selected edge; `cut 3` makes 3 |
+| K | knife | cuts a face between two points, or through two edges' middles |
+| Shift+M | merge | merges points into one |
+| Shift+F | fill | fills holes, or makes a face through 3 or more points |
+| Shift+B | bridge | joins two faces with a tube: inset top and bottom, then bridge, for a hole through |
+| Shift+S | smooth | rounds the whole object off (`subdivide` keeps the shape) |
+| X | delete | deletes the selection |
+
+- `weld 0.01` merges points closer than 0.01 mm, `relax` evens out the
+  selected points, `flip` turns faces inside out. `fill`, `smooth`,
+  `subdivide`, `weld` and `flip` also work on a whole object outside edit
+  mode, e.g. to close holes in a downloaded model.
+- In edit mode, 1 2 3 are taken, so change the view with **7**, **9**,
+  **0** or `view front`.
+- The status line warns if a change leaves the object not watertight.
+
 ### Open and export
 
 - **Ctrl+O** (Cmd+O on a Mac) opens STL, 3MF or OBJ files, or drop them
@@ -87,7 +120,7 @@ Like Maya: **W** moves, **E** rotates, **R** scales the selected object
 
 ### Objects
 
-- Click an object, or press **Tab** / **Shift+Tab**, to select it. The
+- Click an object, or press **]** / **[**, to select it. The
   panel on the right shows its size, whether it's watertight (slicers
   need that), and its volume.
 - **Shift+R** makes it a **reference**: see-through, measurable, never
@@ -123,6 +156,7 @@ commands. **F1** lists them all.
 | `export 3mf` | exports straight away |
 | `view top`, `frame`, `ortho` | views |
 | `canvas 100 120 100` | the canvas size, e.g. your printer's |
+| `edit`, `extrude 5`, `inset 2`, `cut 2`... | edit mode and its tools (above) |
 
 ## Build it yourself
 

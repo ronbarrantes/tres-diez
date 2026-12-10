@@ -5,6 +5,8 @@
 mod app;
 mod camera;
 mod commands;
+mod edit;
+mod edit_mode;
 mod formats;
 mod help;
 mod mesh;

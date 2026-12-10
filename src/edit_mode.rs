@@ -1,0 +1,690 @@
+//! Edit mode in the app: Tab in and out, 1 2 3 for points, edges or
+//! faces, and the keys and commands that run the tools in `edit.rs`.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use eframe::egui;
+use egui::{Key, KeyboardShortcut, Modifiers};
+use glam::{Mat4, Vec2, Vec3};
+
+use crate::app::App;
+use crate::commands::Command;
+use crate::edit::{self, Done, Elem, Pick, Selection};
+use crate::mesh::Mesh;
+use crate::poly::PolyMesh;
+use crate::transform::{Kind, Transform};
+
+pub struct EditState {
+    /// The object being edited (always the selected one).
+    pub object: usize,
+    pub sel: Selection,
+    /// B was pressed: the next drag draws a box to select in.
+    pub boxing: bool,
+    /// Where the box started, while dragging.
+    pub box_from: Option<egui::Pos2>,
+    /// What's under the pointer.
+    pub hover: Option<Pick>,
+    /// An inset in progress.
+    pub inset: Option<Inset>,
+    /// The selection before an extrude, for when it's cancelled.
+    pub before_extrude: Option<Selection>,
+    /// The model as it would be, while moving or insetting.
+    pub preview: Option<Preview>,
+    /// What's drawn for the selection, kept until it changes.
+    pub drawn: Option<Drawn>,
+}
+
+pub struct Inset {
+    pub typed: String,
+    pub start: Option<Vec2>,
+    pub amount: f32,
+}
+
+pub struct Preview {
+    /// The move or inset amount it was made for.
+    pub key: [f32; 16],
+    pub poly: Arc<PolyMesh>,
+    pub mesh: Arc<Mesh>,
+    pub id: u64,
+}
+
+/// The selection, ready to draw: an overlay of the selected faces and
+/// the edges as lines.
+pub struct Drawn {
+    pub mesh_id: u64,
+    pub sel: Selection,
+    pub faces: Arc<Mesh>,
+    pub faces_id: u64,
+    pub edges: Vec<(Vec3, Vec3)>,
+    pub selected_edges: Vec<(Vec3, Vec3)>,
+}
+
+impl EditState {
+    fn new(object: usize, mode: Elem) -> EditState {
+        EditState {
+            object,
+            sel: Selection::new(mode),
+            boxing: false,
+            box_from: None,
+            hover: None,
+            inset: None,
+            before_extrude: None,
+            preview: None,
+            drawn: None,
+        }
+    }
+}
+
+impl App {
+    pub fn toggle_edit(&mut self) {
+        if self.edit.take().is_some() {
+            self.transform = None;
+            return self.say("Back to objects");
+        }
+        if self.scene.selected.is_none() && self.scene.objects.len() == 1 {
+            self.scene.selected = Some(0);
+        }
+        let Some(i) = self.scene.selected else {
+            return self.warn("Select an object to edit first (click it)");
+        };
+        self.transform = None;
+        self.tool = crate::viewport::Tool::Select;
+        self.edit = Some(EditState::new(i, self.edit_mode));
+        self.say(format!(
+            "Editing {}: click {}. 1 points, 2 edges, 3 faces. Tab to finish",
+            self.scene.objects[i].name,
+            self.edit_mode.label()
+        ));
+    }
+
+    /// The model being edited, as it is now (not the preview).
+    pub fn edit_poly(&self) -> Option<Arc<PolyMesh>> {
+        let e = self.edit.as_ref()?;
+        Some(Arc::clone(&self.scene.objects.get(e.object)?.poly))
+    }
+
+    /// Leaves edit mode if its object went away (deleted, undone,
+    /// another one selected), and drops selected things that are gone.
+    pub fn check_edit(&mut self) {
+        let Some(e) = &mut self.edit else {
+            return;
+        };
+        let alive = self.scene.selected == Some(e.object) && e.object < self.scene.objects.len();
+        if !alive {
+            self.edit = None;
+            self.transform = None;
+            return;
+        }
+        e.sel.sanitize(&self.scene.objects[e.object].poly);
+    }
+
+    pub fn set_elem(&mut self, mode: Elem) {
+        self.edit_mode = mode;
+        let Some(poly) = self.edit_poly() else {
+            return;
+        };
+        if let Some(e) = &mut self.edit {
+            e.sel.set_mode(mode, &poly);
+        }
+        self.say(format!("Selecting {}", mode.label()));
+    }
+
+    /// Swaps in a tool's result, with undo.
+    fn edit_done(&mut self, what: &str, result: Done) -> bool {
+        match result {
+            Ok((poly, sel)) => {
+                self.scene.checkpoint();
+                let Some(e) = &mut self.edit else {
+                    return false;
+                };
+                self.scene.objects[e.object].set_poly(poly);
+                self.edit_mode = sel.mode;
+                e.sel = sel;
+                let open = self.scene.objects[e.object].open_edges;
+                if open == 0 {
+                    self.say(what.to_string());
+                } else {
+                    self.say(format!("{what}. Not watertight: {open} open edges"));
+                }
+                true
+            }
+            Err(e) => {
+                self.warn(e);
+                false
+            }
+        }
+    }
+
+    /// Whole-object tools also work outside edit mode.
+    fn on_whole(&mut self, what: &str, f: impl FnOnce(&PolyMesh) -> PolyMesh) {
+        if self.edit.is_some() {
+            let poly = self.edit_poly().unwrap();
+            let mode = self.edit_mode;
+            self.edit_done(what, Ok((f(&poly), Selection::new(mode))));
+            return;
+        }
+        let done = self.change_selected(&what.to_lowercase(), |o| {
+            let poly = f(&o.poly);
+            o.set_poly(poly);
+        });
+        if done {
+            let report = self.selected_report();
+            self.say(format!("{what}. {report}"));
+        }
+    }
+
+    /// Runs an edit tool; false if this command isn't one.
+    pub fn run_edit(&mut self, command: &Command) -> bool {
+        let needs_edit = matches!(
+            command,
+            Command::SelectAll
+                | Command::Extrude(_)
+                | Command::Inset(_)
+                | Command::LoopCut(_)
+                | Command::Knife
+                | Command::Merge
+                | Command::Bridge
+                | Command::Relax(_)
+        );
+        if needs_edit && self.edit.is_none() {
+            self.warn("That's for edit mode: Tab, then select points, edges or faces");
+            return true;
+        }
+        let poly = self.edit_poly();
+        let sel = self.edit.as_ref().map(|e| e.sel.clone());
+        match (command, poly, sel) {
+            (Command::Edit, ..) => self.toggle_edit(),
+            (Command::SelectAll, Some(poly), _) => {
+                if let Some(e) = &mut self.edit {
+                    e.sel.toggle_all(&poly);
+                }
+            }
+            (Command::Extrude(None), ..) => self.start_extrude(),
+            (Command::Extrude(Some(d)), Some(poly), Some(sel)) => {
+                let d = *d;
+                match edit::extrude(&poly, &sel) {
+                    Ok((out, next, normal)) => {
+                        let dir = normal.unwrap_or(Vec3::Z);
+                        let moved = edit::transform_points(
+                            &out,
+                            &next.point_set(&out),
+                            Mat4::from_translation(dir * d),
+                        );
+                        self.edit_done(&format!("Extruded {d} mm"), Ok((moved, next)));
+                    }
+                    Err(e) => self.warn(e),
+                }
+            }
+            (Command::Inset(None), ..) => self.start_inset(),
+            (Command::Inset(Some(d)), Some(poly), Some(sel)) => {
+                let d = *d;
+                self.edit_done(&format!("Inset {d} mm"), edit::inset(&poly, &sel, d));
+            }
+            (Command::LoopCut(n), Some(poly), Some(sel)) => {
+                let what = if *n == 1 {
+                    "Cut".to_string()
+                } else {
+                    format!("Cut {n} times")
+                };
+                self.edit_done(&what, edit::loop_cut(&poly, &sel, *n));
+            }
+            (Command::Knife, Some(poly), Some(sel)) => {
+                self.edit_done("Cut", edit::knife(&poly, &sel));
+            }
+            (Command::Merge, Some(poly), Some(sel)) => {
+                self.edit_done("Merged", edit::merge(&poly, &sel));
+            }
+            (Command::Bridge, Some(poly), Some(sel)) => {
+                self.edit_done("Bridged", edit::bridge(&poly, &sel));
+            }
+            (Command::Relax(n), Some(poly), Some(sel)) => {
+                let points = sel.point_set(&poly);
+                let n = *n;
+                if points.is_empty() {
+                    self.warn("Select points to relax");
+                } else {
+                    let out = edit::relax(&poly, &points, n);
+                    self.edit_done("Relaxed", Ok((out, sel)));
+                }
+            }
+            (Command::Fill, poly, sel) => match (poly, sel) {
+                (Some(poly), Some(sel)) => {
+                    self.edit_done("Filled", edit::fill(&poly, &sel));
+                }
+                _ => self.on_whole_result("Filled the holes", |p| {
+                    edit::fill(p, &Selection::new(Elem::Face)).map(|r| r.0)
+                }),
+            },
+            (Command::Weld(d), ..) => {
+                let d = *d;
+                let mut gone = 0;
+                self.on_whole("Welded", |p| {
+                    let (out, n) = edit::weld(p, d);
+                    gone = n;
+                    out
+                });
+                if self.scene.selected().is_some() {
+                    self.say(format!("Welded {gone} points closer than {d} mm"));
+                }
+            }
+            (Command::Subdivide(n), ..) => {
+                let n = *n;
+                self.on_whole("Subdivided", |p| {
+                    (0..n).fold(p.clone(), |p, _| edit::subdivide(&p, false))
+                });
+            }
+            (Command::Smooth(n), ..) => {
+                let n = *n;
+                self.on_whole("Smoothed", |p| {
+                    (0..n).fold(p.clone(), |p, _| edit::subdivide(&p, true))
+                });
+            }
+            (Command::Flip, Some(poly), Some(sel)) if !sel.is_empty() => {
+                let faces = sel.face_set(&poly);
+                self.edit_done("Flipped", Ok((edit::flip(&poly, &faces), sel)));
+            }
+            (Command::Flip, ..) => self.on_whole("Flipped inside out", |p| {
+                let all: BTreeSet<usize> = (0..p.faces.len()).collect();
+                edit::flip(p, &all)
+            }),
+            (Command::Delete, Some(poly), Some(sel)) => {
+                self.edit_done("Deleted", edit::delete(&poly, &sel));
+            }
+            (Command::Move(d), Some(poly), Some(sel)) => {
+                let d = Vec3::from(*d);
+                self.edit_points("move", &poly, &sel, |_| Mat4::from_translation(d));
+            }
+            (Command::Rotate(axis, degrees), Some(poly), Some(sel)) => {
+                let turn = Mat4::from_axis_angle(
+                    [Vec3::X, Vec3::Y, Vec3::Z][axis.index()],
+                    degrees.to_radians(),
+                );
+                self.edit_points("rotate", &poly, &sel, |c| {
+                    Mat4::from_translation(c) * turn * Mat4::from_translation(-c)
+                });
+            }
+            (Command::Scale(f), Some(poly), Some(sel)) => {
+                let f = *f;
+                self.edit_points("scale", &poly, &sel, |c| {
+                    Mat4::from_translation(c)
+                        * Mat4::from_scale(Vec3::splat(f))
+                        * Mat4::from_translation(-c)
+                });
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn on_whole_result(
+        &mut self,
+        what: &str,
+        f: impl FnOnce(&PolyMesh) -> Result<PolyMesh, String>,
+    ) {
+        let Some(poly) = self.scene.selected().map(|o| Arc::clone(&o.poly)) else {
+            return self.warn("Select an object first (click it)");
+        };
+        match f(&poly) {
+            Ok(out) => self.on_whole(what, |_| out),
+            Err(e) => self.warn(e),
+        }
+    }
+
+    /// Moves the selected points with a matrix made from their middle.
+    fn edit_points(
+        &mut self,
+        what: &str,
+        poly: &PolyMesh,
+        sel: &Selection,
+        m: impl FnOnce(Vec3) -> Mat4,
+    ) {
+        let points = sel.point_set(poly);
+        let Some(centre) = centre_of(poly, &points) else {
+            return self.warn(format!("Select something to {what} first"));
+        };
+        let out = edit::transform_points(poly, &points, m(centre));
+        let done = match what {
+            "move" => "Moved",
+            "rotate" => "Turned",
+            _ => "Scaled",
+        };
+        self.edit_done(done, Ok((out, sel.clone())));
+    }
+
+    // ----- Move, rotate, scale and extrude with the pointer -----
+
+    /// W / E / R in edit mode: the selection follows the pointer.
+    pub fn start_edit_transform(&mut self, kind: Kind) {
+        let (Some(poly), Some(e)) = (self.edit_poly(), self.edit.as_mut()) else {
+            return;
+        };
+        let points = e.sel.point_set(&poly);
+        let Some(centre) = centre_of(&poly, &points) else {
+            return self.warn(format!(
+                "Select {} to {} first",
+                self.edit_mode.label(),
+                kind.label().to_lowercase()
+            ));
+        };
+        e.preview = None;
+        self.transform = Some(Transform::around(kind, centre));
+        self.preview = (Mat4::IDENTITY, String::new());
+    }
+
+    fn start_extrude(&mut self) {
+        let (Some(poly), Some(sel)) = (self.edit_poly(), self.edit.as_ref().map(|e| e.sel.clone()))
+        else {
+            return;
+        };
+        match edit::extrude(&poly, &sel) {
+            Ok((out, next, normal)) => {
+                self.edit_done("Extrude", Ok((out, next)));
+                if let Some(e) = &mut self.edit {
+                    e.before_extrude = Some(sel);
+                }
+                self.start_edit_transform(Kind::Move);
+                if let Some(t) = &mut self.transform {
+                    t.along = normal;
+                    t.extrude = true;
+                }
+            }
+            Err(e) => self.warn(e),
+        }
+    }
+
+    pub fn apply_edit_transform(&mut self, m: Mat4, text: &str) {
+        let (Some(poly), Some(e)) = (self.edit_poly(), self.edit.as_mut()) else {
+            return;
+        };
+        e.before_extrude = None;
+        e.preview = None;
+        let sel = e.sel.clone();
+        let out = edit::transform_points(&poly, &sel.point_set(&poly), m);
+        self.edit_done(text, Ok((out, sel)));
+    }
+
+    /// A cancelled extrude takes the new faces back too.
+    pub fn cancel_edit_transform(&mut self, t: &Transform) {
+        let Some(e) = self.edit.as_mut() else {
+            return;
+        };
+        e.preview = None;
+        if t.extrude {
+            let before = e.before_extrude.take();
+            self.scene.undo_discard();
+            if let (Some(e), Some(sel)) = (self.edit.as_mut(), before) {
+                e.sel = sel;
+            }
+        }
+    }
+
+    // ----- Inset with the pointer -----
+
+    fn start_inset(&mut self) {
+        let (Some(poly), Some(e)) = (self.edit_poly(), self.edit.as_mut()) else {
+            return;
+        };
+        if e.sel.face_set(&poly).is_empty() {
+            return self.warn("Select faces to inset (3, then click them)");
+        }
+        e.preview = None;
+        e.inset = Some(Inset {
+            typed: String::new(),
+            start: None,
+            amount: 0.0,
+        });
+    }
+
+    pub fn apply_inset(&mut self) {
+        let Some(e) = self.edit.as_mut() else {
+            return;
+        };
+        let Some(inset) = e.inset.take() else {
+            return;
+        };
+        e.preview = None;
+        let (Some(poly), Some(sel)) = (self.edit_poly(), self.edit.as_ref().map(|e| e.sel.clone()))
+        else {
+            return;
+        };
+        if inset.amount <= 0.0 {
+            return self.say("Inset: nothing changed");
+        }
+        let text = format!("Inset {:.2} mm", inset.amount);
+        self.edit_done(&text, edit::inset(&poly, &sel, inset.amount));
+    }
+
+    pub fn cancel_inset(&mut self) {
+        if let Some(e) = self.edit.as_mut() {
+            if e.inset.take().is_some() {
+                e.preview = None;
+                self.say("Inset cancelled");
+            }
+        }
+    }
+
+    /// The inset amount: typed, or how far right the pointer went.
+    pub fn update_inset(&mut self, pointer: Option<Vec2>, mm_per_point: f32) {
+        let snap = self.snap;
+        let Some(inset) = self.edit.as_mut().and_then(|e| e.inset.as_mut()) else {
+            return;
+        };
+        if inset.start.is_none() {
+            inset.start = pointer;
+        }
+        inset.amount = match inset.typed.parse::<f32>().ok().filter(|v| v.is_finite()) {
+            Some(v) => v.max(0.0),
+            None => match (inset.start, pointer) {
+                (Some(s), Some(p)) => {
+                    let step = if snap { 0.5 } else { 0.05 };
+                    (((p.x - s.x) * mm_per_point) / step).round().max(0.0) * step
+                }
+                _ => 0.0,
+            },
+        };
+        self.preview.1 = format!("Inset {:.2} mm", inset.amount);
+    }
+
+    /// Keeps the preview model in step with the move or inset.
+    pub fn update_edit_preview(&mut self) {
+        let (Some(poly), Some(e)) = (self.edit_poly(), self.edit.as_ref()) else {
+            return;
+        };
+        let (key, make): ([f32; 16], Box<dyn Fn() -> Option<PolyMesh>>) =
+            if let Some(inset) = &e.inset {
+                let amount = inset.amount;
+                let sel = e.sel.clone();
+                let poly = Arc::clone(&poly);
+                let mut key = [0.0; 16];
+                key[0] = amount;
+                (
+                    key,
+                    Box::new(move || edit::inset(&poly, &sel, amount).ok().map(|r| r.0)),
+                )
+            } else if self.transform.is_some() {
+                let m = self.preview.0;
+                let points = e.sel.point_set(&poly);
+                let poly = Arc::clone(&poly);
+                (
+                    m.to_cols_array(),
+                    Box::new(move || Some(edit::transform_points(&poly, &points, m))),
+                )
+            } else {
+                return;
+            };
+        if e.preview.as_ref().is_some_and(|p| p.key == key) {
+            return;
+        }
+        let Some(out) = make() else {
+            return;
+        };
+        let mesh = out.triangulate();
+        if let Some(e) = self.edit.as_mut() {
+            e.preview = Some(Preview {
+                key,
+                poly: Arc::new(out),
+                mesh: Arc::new(mesh),
+                id: crate::scene::next_mesh_id(),
+            });
+        }
+    }
+
+    // ----- Keys -----
+
+    /// Keys while an inset is running.
+    pub fn inset_keys(&mut self, ctx: &egui::Context) {
+        self.snap = ctx.input(|i| i.modifiers.command || i.modifiers.ctrl);
+        let events = ctx.input(|i| i.events.clone());
+        let (mut apply, mut cancel) = (false, false);
+        let Some(inset) = self.edit.as_mut().and_then(|e| e.inset.as_mut()) else {
+            return;
+        };
+        for event in events {
+            match event {
+                egui::Event::Text(text) => {
+                    for c in text.chars() {
+                        let ok = c.is_ascii_digit() || (c == '.' && !inset.typed.contains('.'));
+                        if ok {
+                            inset.typed.push(c);
+                        }
+                    }
+                }
+                egui::Event::Key {
+                    key, pressed: true, ..
+                } => match key {
+                    Key::Backspace => {
+                        inset.typed.pop();
+                    }
+                    Key::Enter | Key::I => apply = true,
+                    Key::Escape => cancel = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        if apply {
+            self.apply_inset();
+        } else if cancel {
+            self.cancel_inset();
+        }
+    }
+
+    /// Edit mode's own keys. True when one was used.
+    pub fn edit_keys(&mut self, ctx: &egui::Context) -> bool {
+        let pressed = |mods: Modifiers, key: Key| {
+            ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(mods, key)))
+        };
+        let shift = Modifiers::SHIFT;
+        let none = Modifiers::NONE;
+        // Shift versions first: a plain key would take them too.
+        let shifted = [
+            (Key::E, Command::Extrude(None)),
+            (Key::I, Command::Inset(None)),
+            (Key::M, Command::Merge),
+            (Key::F, Command::Fill),
+            (Key::B, Command::Bridge),
+            (Key::S, Command::Smooth(1)),
+        ];
+        for (key, command) in shifted {
+            if pressed(shift, key) {
+                self.run(ctx, command);
+                return true;
+            }
+        }
+        for (key, mode) in [
+            (Key::Num1, Elem::Point),
+            (Key::Num2, Elem::Edge),
+            (Key::Num3, Elem::Face),
+        ] {
+            if pressed(none, key) {
+                self.set_elem(mode);
+                return true;
+            }
+        }
+        for (key, kind) in [
+            (Key::W, Kind::Move),
+            (Key::E, Kind::Rotate),
+            (Key::R, Kind::Scale),
+        ] {
+            if pressed(none, key) {
+                self.start_edit_transform(kind);
+                return true;
+            }
+        }
+        let plain = [
+            (Key::A, Command::SelectAll),
+            (Key::L, Command::LoopCut(1)),
+            (Key::K, Command::Knife),
+            (Key::X, Command::Delete),
+            (Key::Delete, Command::Delete),
+            (Key::Backspace, Command::Delete),
+        ];
+        for (key, command) in plain {
+            if pressed(none, key) {
+                self.run(ctx, command);
+                return true;
+            }
+        }
+        if pressed(none, Key::B) {
+            if let Some(e) = &mut self.edit {
+                e.boxing = !e.boxing;
+                let on = e.boxing;
+                self.say(if on {
+                    "Drag a box to select in (Shift adds)"
+                } else {
+                    "Box select off"
+                });
+            }
+            return true;
+        }
+        if self.tool == crate::viewport::Tool::Select && pressed(none, Key::Escape) {
+            let Some(e) = &mut self.edit else {
+                return false;
+            };
+            if e.boxing {
+                e.boxing = false;
+            } else if !e.sel.is_empty() {
+                e.sel.clear();
+            } else {
+                self.toggle_edit();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Hints along the bottom in edit mode.
+    pub fn edit_hints(&self) -> Option<String> {
+        let e = self.edit.as_ref()?;
+        if e.inset.is_some() {
+            return Some(
+                "Pointer right to inset more  ·  type a number  ·  Ctrl snap  ·  Enter or click apply  ·  Esc cancel"
+                    .into(),
+            );
+        }
+        if e.boxing {
+            return Some("Drag a box around what to select  ·  Shift adds  ·  Esc stop".into());
+        }
+        Some(match (self.edit_mode, e.sel.is_empty()) {
+            (_, true) => format!(
+                "Click {} (Shift adds)  ·  1 points  2 edges  3 faces  ·  A all  ·  B box  ·  Tab done",
+                self.edit_mode.label()
+            ),
+            (Elem::Face, false) => "W E R move  ·  Shift+E extrude  ·  Shift+I inset  ·  Shift+B bridge two  ·  X delete  ·  Tab done".into(),
+            (Elem::Edge, false) => "W E R move  ·  L loop cut  ·  K knife (two edges)  ·  Shift+E extrude  ·  Shift+F fill  ·  X delete  ·  Tab done".into(),
+            (Elem::Point, false) => "W E R move  ·  Shift+M merge  ·  K knife (two points)  ·  Shift+F fill / make face  ·  X delete  ·  Tab done".into(),
+        })
+    }
+}
+
+/// The middle of a set of corners' box.
+pub fn centre_of(poly: &PolyMesh, points: &BTreeSet<u32>) -> Option<Vec3> {
+    let (lo, hi) = points
+        .iter()
+        .filter_map(|&v| poly.positions.get(v as usize))
+        .fold(None, |acc: Option<(Vec3, Vec3)>, &p| {
+            Some(acc.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+        })?;
+    Some((lo + hi) / 2.0)
+}

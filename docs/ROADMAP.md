@@ -30,20 +30,31 @@ precision.
    and torus with exact sizes (Shift+A or `box 40 20 5`); W / E / R to
    move, rotate and scale with the pointer, X / Y / Z axis locks, typed
    amounts and Ctrl snapping.
-2. [ ] **Edit mode.** Select vertices, edges or faces (click, box select);
-   move them with W / E / R; extrude; loop cut and knife; merge vertices
-   and bridge edges; fill holes and make faces; bevel edges and corners;
-   subdivide and smooth.
-3. [ ] **Booleans:** join, cut and hollow solid shapes.
-4. [ ] Save and reopen a scene; the browser keeps the last one.
-5. [ ] Settings that stick: canvas size, scroll mode.
+2. [x] **Edit mode** (v0.3). Tab in; select points, edges or faces
+   (click, Shift+click, A, B box select); move them with W / E / R;
+   extrude, inset, loop cut, knife, merge, weld, fill holes and make
+   faces, bridge two faces (holes through), smooth and subdivide, relax,
+   flip. Every tool takes a typed number.
+3. [ ] **Mirror and duplicate.**
+   - Symmetry in edit mode: model one half and the other side follows,
+     joined down the middle (for a face, a car, a segment).
+   - Mirror an object across X, Y or Z.
+   - Duplicate (Shift+D), and an array: many copies in a row, each moved,
+     turned or shrunk a little (e.g. the segments of an articulated
+     dragon).
+4. [ ] **Bevel:** round or chamfer edges and corners, with a typed width
+   and number of segments.
+5. [ ] **Booleans:** join, cut and hollow solid shapes.
+6. [ ] Save and reopen a scene; the browser keeps the last one.
+7. [ ] Settings that stick: canvas size, scroll mode.
 
 ## Phase 3: built for printing
 
 - [ ] Clearance setting, and a gap and wall check for print-in-place parts.
 - [ ] Overhang check: faces steeper than about 45° shown, so supports
   can be avoided.
-- [ ] Ready-made hinge, keyring loop, snap-fit.
+- [ ] Ready-made hinge, keyring loop, snap-fit, and a print-in-place
+  joint for articulated prints.
 
 ## Phase 4: sculpting
 

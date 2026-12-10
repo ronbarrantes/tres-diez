@@ -34,6 +34,12 @@ pub struct Transform {
     pub start: Option<Vec2>,
     /// What it turns and scales around.
     pub pivot: Vec3,
+    /// A direction a move follows when no axis is locked (an extrude
+    /// follows the faces' outward direction).
+    pub along: Option<Vec3>,
+    /// It's the second half of an extrude: cancelling takes the extrude
+    /// back too.
+    pub extrude: bool,
 }
 
 /// Turns world points into screen points and back, for working out drags.
@@ -57,16 +63,33 @@ impl Transform {
     pub fn new(kind: Kind, bounds: (Vec3, Vec3)) -> Transform {
         let (lo, hi) = bounds;
         let centre = (lo + hi) / 2.0;
+        // Scaling keeps the base where it sits; turning is about the middle.
+        Transform::around(
+            kind,
+            match kind {
+                Kind::Scale => Vec3::new(centre.x, centre.y, lo.z),
+                _ => centre,
+            },
+        )
+    }
+
+    pub fn around(kind: Kind, pivot: Vec3) -> Transform {
         Transform {
             kind,
             axis: None,
             typed: String::new(),
             start: None,
-            // Scaling keeps the base where it sits; turning is about the middle.
-            pivot: match kind {
-                Kind::Scale => Vec3::new(centre.x, centre.y, lo.z),
-                _ => centre,
-            },
+            pivot,
+            along: None,
+            extrude: false,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        if self.extrude {
+            "Extrude"
+        } else {
+            self.kind.label()
         }
     }
 
@@ -115,6 +138,7 @@ impl Transform {
 
         match self.kind {
             Kind::Move => {
+                let axis_vec = axis_vec.or(self.along);
                 let d = if let Some(n) = typed {
                     axis_vec.unwrap_or(Vec3::X) * n
                 } else if let Some((s, p)) = drag {
@@ -159,7 +183,10 @@ impl Transform {
                     Vec3::ZERO
                 };
                 let text = match axis_vec {
-                    Some(a) => format!("Move{axis_name} {:.2} mm", d.dot(a)),
+                    Some(a) if self.extrude && self.axis.is_none() => {
+                        format!("Extrude {:.2} mm", d.dot(a))
+                    }
+                    Some(a) => format!("{}{axis_name} {:.2} mm", self.label(), d.dot(a)),
                     None => format!("Move x {:.2}, y {:.2}, z {:.2} mm", d.x, d.y, d.z),
                 };
                 (Mat4::from_translation(d), text)
@@ -214,7 +241,7 @@ impl Transform {
 }
 
 /// How many mm one screen point covers at the camera's target.
-fn camera_mm_per_point(camera: &Camera, view_height: f32) -> f32 {
+pub fn camera_mm_per_point(camera: &Camera, view_height: f32) -> f32 {
     let mut probe = *camera;
     let before = probe.target;
     probe.pan(Vec2::new(0.0, 1.0), view_height);

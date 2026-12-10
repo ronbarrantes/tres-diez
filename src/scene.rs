@@ -10,7 +10,7 @@ use crate::mesh::Mesh;
 use crate::poly::PolyMesh;
 
 /// Every mesh gets its own number, so the 3D view knows when one changed.
-fn next_mesh_id() -> u64 {
+pub fn next_mesh_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -22,6 +22,8 @@ pub struct Object {
     pub poly: Arc<PolyMesh>,
     /// The same shape in triangles, for drawing, picking and exporting.
     pub mesh: Arc<Mesh>,
+    /// Which face each triangle of `mesh` belongs to.
+    pub face_of: Arc<Vec<u32>>,
     pub mesh_id: u64,
     /// A reference shows see-through, is never exported, and is there to
     /// build around (e.g. a drone to make a case for).
@@ -33,12 +35,13 @@ pub struct Object {
 
 impl Object {
     pub fn new(name: String, poly: PolyMesh) -> Object {
-        let mesh = poly.triangulate();
+        let (mesh, face_of) = poly.triangulate_mapped();
         Object {
             name,
             open_edges: mesh.open_edges(),
             poly: Arc::new(poly),
             mesh: Arc::new(mesh),
+            face_of: Arc::new(face_of),
             mesh_id: next_mesh_id(),
             reference: false,
             visible: true,
@@ -46,10 +49,11 @@ impl Object {
     }
 
     pub fn set_poly(&mut self, poly: PolyMesh) {
-        let mesh = poly.triangulate();
+        let (mesh, face_of) = poly.triangulate_mapped();
         self.open_edges = mesh.open_edges();
         self.poly = Arc::new(poly);
         self.mesh = Arc::new(mesh);
+        self.face_of = Arc::new(face_of);
         self.mesh_id = next_mesh_id();
     }
 
@@ -99,6 +103,13 @@ impl Scene {
         let now = self.restore(state);
         self.undo.push(now);
         true
+    }
+
+    /// Drops the last change without a redo (a cancelled extrude).
+    pub fn undo_discard(&mut self) {
+        if let Some(state) = self.undo.pop() {
+            self.restore(state);
+        }
     }
 
     fn restore(
