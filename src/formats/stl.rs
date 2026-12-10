@@ -35,14 +35,19 @@ fn read_binary(bytes: &[u8]) -> Result<Mesh, String> {
         return Err(bad());
     }
     let float = |b: &[u8], i: usize| f32::from_le_bytes(b[i..i + 4].try_into().unwrap());
-    let tris = body.chunks_exact(50).take(count as usize).map(|t| {
-        // Skip the stored normal (12 bytes); it's worked out again.
-        let corner = |k: usize| {
-            let o = 12 + k * 12;
-            Vec3::new(float(t, o), float(t, o + 4), float(t, o + 8))
-        };
-        [corner(0), corner(1), corner(2)]
-    });
+    let tris = body
+        .as_chunks::<50>()
+        .0
+        .iter()
+        .take(count as usize)
+        .map(|t| {
+            // Skip the stored normal (12 bytes); it's worked out again.
+            let corner = |k: usize| {
+                let o = 12 + k * 12;
+                Vec3::new(float(t, o), float(t, o + 4), float(t, o + 8))
+            };
+            [corner(0), corner(1), corner(2)]
+        });
     Ok(Mesh::from_triangles(tris))
 }
 
@@ -62,7 +67,7 @@ fn read_text(text: &str) -> Result<Mesh, String> {
         return Err("This STL file is damaged or cut short".into());
     }
     Ok(Mesh::from_triangles(
-        corners.chunks_exact(3).map(|c| [c[0], c[1], c[2]]),
+        corners.as_chunks::<3>().0.iter().copied(),
     ))
 }
 
