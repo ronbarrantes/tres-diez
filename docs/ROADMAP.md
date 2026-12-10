@@ -35,18 +35,26 @@ precision.
    extrude, inset, loop cut, knife, merge, weld, fill holes and make
    faces, bridge two faces (holes through), smooth and subdivide, relax,
    flip. Every tool takes a typed number.
-3. [ ] **Bevel:** round or chamfer edges and corners, with a typed width
+3. [ ] **Mirror and duplicate.**
+   - Symmetry in edit mode: model one half and the other side follows,
+     joined down the middle (for a face, a car, a segment).
+   - Mirror an object across X, Y or Z.
+   - Duplicate (Shift+D), and an array: many copies in a row, each moved,
+     turned or shrunk a little (e.g. the segments of an articulated
+     dragon).
+4. [ ] **Bevel:** round or chamfer edges and corners, with a typed width
    and number of segments.
-4. [ ] **Booleans:** join, cut and hollow solid shapes.
-5. [ ] Save and reopen a scene; the browser keeps the last one.
-6. [ ] Settings that stick: canvas size, scroll mode.
+5. [ ] **Booleans:** join, cut and hollow solid shapes.
+6. [ ] Save and reopen a scene; the browser keeps the last one.
+7. [ ] Settings that stick: canvas size, scroll mode.
 
 ## Phase 3: built for printing
 
 - [ ] Clearance setting, and a gap and wall check for print-in-place parts.
 - [ ] Overhang check: faces steeper than about 45° shown, so supports
   can be avoided.
-- [ ] Ready-made hinge, keyring loop, snap-fit.
+- [ ] Ready-made hinge, keyring loop, snap-fit, and a print-in-place
+  joint for articulated prints.
 
 ## Phase 4: sculpting
 
