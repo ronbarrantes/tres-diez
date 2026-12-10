@@ -118,8 +118,9 @@ To be chosen, but likely:
 4. **Sculpting.** Brushes, pen pressure, symmetry.
 5. **Extras.** Gears, online saving.
 
-## Keep in mind
+## How it's built
 
-- daw's way of working (stack, workflow, CI, releases) is a likely
-  model for this project. Not decided yet.
-- Nothing is coded yet. Next step is mockups of the screen and controls.
+- Same stack and way of working as daw: Rust, egui, OpenGL / WebGL 2,
+  the same workflow, CI and releases.
+- Phase 1 (import, view, measure, export) is the first build; see
+  [ROADMAP.md](ROADMAP.md) for where things stand.
