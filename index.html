@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tres-diez</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1c1f; }
+    canvas { display: block; width: 100%; height: 100%; outline: none; }
+    #status {
+      position: absolute; inset: 0; display: flex; align-items: center;
+      justify-content: center; color: #aaa; font: 16px system-ui, sans-serif;
+    }
+    #status.hidden { display: none; }
+    #status.crashed {
+      display: flex; background: rgba(20, 20, 20, 0.92); color: #f88;
+      white-space: pre-wrap; padding: 40px; text-align: left;
+      font: 14px ui-monospace, monospace;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="app"></canvas>
+  <div id="status">Loading tres-diez…</div>
+  <script>
+    // Keep the browser from acting on the app's own shortcuts (open, save,
+    // help, find...). The app still sees the keys.
+    window.addEventListener("keydown", (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const appKey = mod && ["o", "e", "s", "z", "y"].includes(e.key.toLowerCase());
+      if (appKey || e.key === "F1" || e.key === "Tab") e.preventDefault();
+    }, true);
+  </script>
+  <script type="module">
+    import init from "./tres-diez.js";
+    const status = document.getElementById("status");
+    // Hidden rather than removed: it shows the reason if the app crashes.
+    init().then(() => { if (!status.classList.contains("crashed")) status.className = "hidden"; }).catch((e) => {
+      status.textContent = "tres-diez couldn't start in this browser: " + e;
+      console.error(e);
+    });
+  </script>
+</body>
+</html>
