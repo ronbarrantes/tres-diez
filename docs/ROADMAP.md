@@ -30,7 +30,8 @@ precision.
    and torus with exact sizes (Shift+A or `box 40 20 5`); W / E / R to
    move, rotate and scale with the pointer, X / Y / Z axis locks, typed
    amounts and Ctrl snapping. Since v0.8.1 the buttons wait for a drag
-   (no jump), and a drag carries the object instead of turning the view.
+   (no jump), and a drag carries the object instead of turning the view. Since v0.8.2 the tool bar on the left scrolls when the
+   window is too short for it.
 2. [x] **Edit mode** (v0.3). Tab in; select points, edges or faces
    (click, Shift+click, A, B box select); move them with W / E / R;
    extrude, inset, loop cut, knife, merge, weld, fill holes and make

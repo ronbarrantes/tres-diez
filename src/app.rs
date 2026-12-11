@@ -2228,8 +2228,14 @@ impl eframe::App for App {
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
         egui::Panel::left("tools")
             .resizable(false)
-            .exact_size(76.0)
-            .show(ui, |ui| self.toolbar(ui));
+            .exact_size(88.0)
+            .show(ui, |ui| {
+                // Short windows: the tools scroll instead of being cut off.
+                egui::ScrollArea::vertical()
+                    .id_salt("tools")
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| self.toolbar(ui));
+            });
         egui::Panel::right("side")
             .resizable(true)
             .default_size(250.0)
