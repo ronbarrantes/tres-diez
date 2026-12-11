@@ -49,7 +49,10 @@ what fits: click **Canvas** at the top right, or type
 ### Move, rotate, scale
 
 Like Maya: **W** moves, **E** rotates, **R** scales the selected object
-(or use the buttons on the left).
+(or use the buttons on the left). The other tools sit on the shelf
+along the top: shapes, duplicate, mirror and join / subtract for objects;
+extrude, bevel and the rest while editing. **Edit** on the left switches
+editing on and off (Tab does too).
 
 - With the key, it follows the pointer from where it is. Moves slide
   along the floor, so things keep their height.
@@ -57,6 +60,7 @@ Like Maya: **W** moves, **E** rotates, **R** scales the selected object
   The key works this way too: while moving, a drag carries the object
   instead of turning the view.
 - **X**, **Y** or **Z** locks it to an axis; press it again to free it.
+  Or hold **Shift**: it keeps to the direction it's moving most.
 - Type a number for an exact amount: `W`, `X`, `30`, **Enter** moves 30 mm
   along X. Rotate takes degrees (around Z unless you pick an axis), scale
   a factor.
@@ -100,7 +104,7 @@ finishes. It works like Blender's.
 - **Exact positions**: the panel on the right shows where the selection
   (or the object) is; drag or click a number to type. `at z 0` puts the
   selected points flat at height 0, `at 10 0 5` puts their middle there.
-  While moving with **W**, hold **Shift** to snap onto the nearest corner
+  While moving with **W**, hold **V** to snap onto the nearest corner
   of other geometry.
 - `weld 0.01` merges points closer than 0.01 mm, `relax` evens out the
   selected points, `flip` turns faces inside out. `fill`, `smooth`,

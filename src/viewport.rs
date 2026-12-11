@@ -177,8 +177,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // the object (it lets go where the drag ends) instead of turning the view.
     let carrying = (app.transform.is_some()
         || app.edit.as_ref().is_some_and(|e| e.inset.is_some()))
-        && response.dragged_by(egui::PointerButton::Primary)
-        && !ui.input(|i| i.modifiers.shift);
+        && response.dragged_by(egui::PointerButton::Primary);
     let drag = response.drag_delta();
     if drag != egui::Vec2::ZERO && box_from.is_none() && !carrying {
         let shift = ui.input(|i| i.modifiers.shift);
@@ -250,9 +249,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         } else {
             pointer
         };
-        app.preview = t.compute(pointer, &app.camera, &proj, rect.height(), app.snap);
+        // Shift keeps it to one direction; holding V snaps onto a point.
         let shift = ui.input(|i| i.modifiers.shift);
-        if let (true, Kind::Move, Some(anchor), Some(p)) = (shift, t.kind, t.anchor, pointer) {
+        app.preview = t.compute(pointer, &app.camera, &proj, rect.height(), app.snap, shift);
+        let v = ui.input(|i| i.key_down(egui::Key::V));
+        if let (true, Kind::Move, Some(anchor), Some(p)) = (v, t.kind, t.anchor, pointer) {
             if let Some(target) = snap_point(app, &proj, Pos2::new(p.x, p.y)) {
                 let d = target - anchor;
                 app.preview = (
@@ -966,7 +967,7 @@ fn edit_marks(app: &App, proj: &Projector, painter: &egui::Painter) {
 }
 
 /// The moving corner nearest the pointer when a move starts: the one that
-/// Shift snaps onto other corners.
+/// Holding V snaps onto other corners.
 fn grab_point(app: &App, proj: &Projector, at: Vec2) -> Option<Vec3> {
     let at = Pos2::new(at.x, at.y);
     let candidates: Vec<Vec3> = match &app.edit {

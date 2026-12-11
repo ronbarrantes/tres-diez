@@ -1594,23 +1594,29 @@ impl App {
             self.run(&ui.ctx().clone(), Command::Measure);
         }
         ui.separator();
-        if self.edit.is_some() {
-            self.edit_toolbar(ui);
+        if ui
+            .button("Add")
+            .on_hover_text("Add a shape (Shift+A)")
+            .clicked()
+        {
+            self.show_add = true;
+        }
+        // One switch in and out of editing points, edges and faces.
+        let editing = self.edit.is_some();
+        let tip = if editing {
+            "Back to objects (Tab)"
         } else {
-            if ui
-                .button("Add")
-                .on_hover_text("Add a shape (Shift+A)")
-                .clicked()
-            {
-                self.show_add = true;
-            }
-            if ui
-                .button("Edit")
-                .on_hover_text("Edit points, edges and faces (Tab)")
-                .clicked()
-            {
-                self.run(&ui.ctx().clone(), Command::Edit);
-            }
+            "Edit points, edges and faces (Tab)"
+        };
+        if ui
+            .selectable_label(editing, "Edit")
+            .on_hover_text(tip)
+            .clicked()
+        {
+            self.run(&ui.ctx().clone(), Command::Edit);
+        }
+        if editing {
+            self.select_modes(ui);
         }
         // While moving, axis buttons for mouse and pen.
         if let Some(t) = self.transform.as_mut() {
@@ -1912,8 +1918,9 @@ impl App {
     }
 
     /// Edit mode's buttons: what to pick, and the tools.
-    fn edit_toolbar(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
+    /// Points, edges, faces and box select, under the Edit switch.
+    fn select_modes(&mut self, ui: &mut egui::Ui) {
+        ui.separator();
         for (mode, text, key) in [
             (Elem::Point, "Points", "1"),
             (Elem::Edge, "Edges", "2"),
@@ -1937,7 +1944,89 @@ impl App {
                 e.boxing = !e.boxing;
             }
         }
+    }
+
+    /// The shelf along the top: the tools for what's being worked on. It
+    /// spills onto another row when the window is narrow.
+    fn shelf(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            if self.edit.is_some() {
+                self.edit_shelf(ui);
+            } else {
+                self.object_shelf(ui);
+            }
+        });
+    }
+
+    fn object_shelf(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        for shape in Shape::DEFAULTS {
+            if ui
+                .button(shape.name())
+                .on_hover_text(format!(
+                    "Add a {} (or type {})",
+                    shape.name().to_lowercase(),
+                    shape.command()
+                ))
+                .clicked()
+            {
+                self.run(&ctx, Command::Add(shape));
+            }
+        }
         ui.separator();
+        use crate::boolean::Op;
+        for (text, tip, command) in [
+            (
+                "Duplicate",
+                "Copy it, then move the copy (Shift+D)",
+                Command::Duplicate,
+            ),
+            (
+                "Mirror",
+                "Flip it across X (or type mirror y)",
+                Command::Mirror(Axis::X),
+            ),
+            (
+                "On floor",
+                "Put it on the floor, in the middle (B)",
+                Command::Drop,
+            ),
+        ] {
+            if ui.button(text).on_hover_text(tip).clicked() {
+                self.run(&ctx, command);
+            }
+        }
+        ui.separator();
+        for (text, tip, command) in [
+            (
+                "Join",
+                "Join it with the other part (or type join Name)",
+                Command::Combine(Op::Join, String::new()),
+            ),
+            (
+                "Subtract",
+                "Cut the other part out of it (or type subtract Name)",
+                Command::Combine(Op::Cut, String::new()),
+            ),
+            (
+                "Overlap",
+                "Keep only where they overlap (or type overlap Name)",
+                Command::Combine(Op::Overlap, String::new()),
+            ),
+            (
+                "Split",
+                "Cut it in two across its middle (or type split z 5)",
+                Command::Split(Axis::Z, None),
+            ),
+        ] {
+            if ui.button(text).on_hover_text(tip).clicked() {
+                self.run(&ctx, command);
+            }
+        }
+    }
+
+    fn edit_shelf(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         for (text, tip, command) in [
             (
                 "Extrude",
@@ -2009,14 +2098,6 @@ impl App {
             .clicked()
         {
             self.toggle_symmetry();
-        }
-        ui.separator();
-        if ui
-            .button("Done")
-            .on_hover_text("Back to objects (Tab)")
-            .clicked()
-        {
-            self.run(&ctx, Command::Edit);
         }
     }
 
@@ -2226,6 +2307,7 @@ impl eframe::App for App {
 
         egui::Panel::top("top").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("bottom").show(ui, |ui| self.bottom_bar(ui));
+        egui::Panel::top("shelf").show(ui, |ui| self.shelf(ui));
         egui::Panel::left("tools")
             .resizable(false)
             .exact_size(88.0)

@@ -43,7 +43,7 @@ pub struct Transform {
     /// Cancelling also takes back what started it (an extrude or a
     /// duplicate).
     pub undo_on_cancel: bool,
-    /// The corner it's held by: with Shift, this lands exactly on a corner
+    /// The corner it's held by: holding V, this lands exactly on a corner
     /// under the pointer.
     pub anchor: Option<Vec3>,
     /// Started from a button or menu (the pointer wasn't in the view): it
@@ -134,7 +134,8 @@ impl Transform {
     }
 
     /// The change so far, and what it is in words. `snap` rounds to whole
-    /// millimetres, 15° steps or tenths.
+    /// millimetres, 15° steps or tenths; `lock` (Shift) keeps a free move
+    /// to the one direction it's going most.
     pub fn compute(
         &self,
         pointer: Option<Vec2>,
@@ -142,6 +143,7 @@ impl Transform {
         screen: &impl Screen,
         view_height: f32,
         snap: bool,
+        lock: bool,
     ) -> (Mat4, String) {
         let axis_vec = self.axis.map(|a| [Vec3::X, Vec3::Y, Vec3::Z][a.index()]);
         let axis_name = self.axis.map_or(String::new(), |a| format!(" {a:?}"));
@@ -202,7 +204,17 @@ impl Transform {
                                     (camera.right() * delta.x - camera.up() * delta.y) * per_point
                                 }
                             };
-                            Vec3::new(round(d.x, step), round(d.y, step), round(d.z, step))
+                            let mut d =
+                                Vec3::new(round(d.x, step), round(d.y, step), round(d.z, step));
+                            if lock {
+                                let most = d.abs().max_element();
+                                for i in 0..3 {
+                                    if d[i].abs() < most {
+                                        d[i] = 0.0;
+                                    }
+                                }
+                            }
+                            d
                         }
                     }
                 } else {
@@ -292,7 +304,7 @@ mod tests {
     fn run(t: &Transform, pointer: Vec2) -> (Mat4, String) {
         let mut cam = Camera::default();
         cam.set_view(crate::camera::View::Top);
-        t.compute(Some(pointer), &cam, &TopDown, 600.0, false)
+        t.compute(Some(pointer), &cam, &TopDown, 600.0, false, false)
     }
 
     #[test]
@@ -305,6 +317,19 @@ mod tests {
         let (m, text) = run(&t, Vec2::ZERO);
         assert_eq!(m.transform_point3(Vec3::ZERO), Vec3::new(0.0, 0.0, 12.5));
         assert_eq!(text, "Move Z 12.50 mm");
+    }
+
+    #[test]
+    fn shift_keeps_one_direction() {
+        let mut t = Transform::new(Kind::Move, (Vec3::ZERO, Vec3::ZERO));
+        t.start = Some(Vec2::new(100.0, 100.0));
+        let mut cam = Camera::default();
+        cam.set_view(crate::camera::View::Top);
+        let p = Some(Vec2::new(130.0, 90.0));
+        let (m, _) = t.compute(p, &cam, &TopDown, 600.0, false, true);
+        assert_eq!(m.transform_point3(Vec3::ZERO), Vec3::new(30.0, 0.0, 0.0));
+        let (m, _) = t.compute(p, &cam, &TopDown, 600.0, false, false);
+        assert_eq!(m.transform_point3(Vec3::ZERO), Vec3::new(30.0, 10.0, 0.0));
     }
 
     #[test]
