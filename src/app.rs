@@ -798,9 +798,26 @@ impl App {
                 kind.label().to_lowercase()
             ));
         };
-        self.tool = Tool::Select;
+        if !self.tool.selects() {
+            self.tool = Tool::Select;
+        }
         self.transform = Some(Transform::new(kind, bounds));
         self.preview = (Mat4::IDENTITY, String::new());
+    }
+
+    /// The Move, Rotate or Scale tool: handles on the selection to drag.
+    pub fn choose_handles(&mut self, kind: Kind) {
+        self.cancel_transform();
+        if self.edit.is_none() && self.scene.selected.is_none() && self.scene.objects.len() == 1 {
+            self.scene.selected = Some(0);
+        }
+        self.tool = Tool::Handles(kind);
+        let what = match kind {
+            Kind::Move => "Drag an arrow to move along it, the square or the object to move freely",
+            Kind::Rotate => "Drag a ring to turn around that axis",
+            Kind::Scale => "Drag a cube to stretch along that axis, the square to scale evenly",
+        };
+        self.say(format!("{what}. Q or Esc: back to selecting"));
     }
 
     pub fn apply_transform(&mut self) {
@@ -1058,8 +1075,10 @@ impl App {
         }
         if pressed(none, Key::Escape) {
             if self.tool != Tool::Select {
+                if matches!(self.tool, Tool::Measure { .. }) {
+                    self.say("Stopped measuring");
+                }
                 self.tool = Tool::Select;
-                self.say("Stopped measuring");
             } else if self.show_help {
                 self.show_help = false;
             } else {
@@ -1163,7 +1182,17 @@ impl App {
                     ui.close();
                 }
                 for (kind, key) in [(Kind::Move, "W"), (Kind::Rotate, "E"), (Kind::Scale, "R")] {
-                    if ui.button(format!("{}   {key}", kind.label())).clicked() {
+                    if ui
+                        .button(format!("{} with handles", kind.label()))
+                        .clicked()
+                    {
+                        self.choose_handles(kind);
+                        ui.close();
+                    }
+                    if ui
+                        .button(format!("{} with the pointer   {key}", kind.label()))
+                        .clicked()
+                    {
                         self.start_transform(kind);
                         ui.close();
                     }
@@ -1544,6 +1573,16 @@ impl App {
             }
         }
         match self.tool {
+            Tool::Handles(kind) => {
+                let what = match kind {
+                    Kind::Move => "Drag an arrow, or the square",
+                    Kind::Rotate => "Drag a ring",
+                    Kind::Scale => "Drag a cube, or the square",
+                };
+                format!(
+                    "{what}  ·  Shift one direction  ·  Ctrl snap  ·  click to select  ·  W E R with the pointer  ·  Q or Esc select"
+                )
+            }
             Tool::Measure { first: None } => {
                 "Click the first point (corners snap)  ·  Esc stop".into()
             }
@@ -1619,7 +1658,7 @@ impl App {
         for (short, tip, kind) in tools {
             let on = match kind {
                 None => moving.is_none() && self.tool == Tool::Select,
-                k => moving == k,
+                Some(k) => moving == Some(k) || self.tool == Tool::Handles(k),
             };
             if ui.selectable_label(on, short).on_hover_text(tip).clicked() {
                 match kind {
@@ -1627,7 +1666,7 @@ impl App {
                         self.cancel_transform();
                         self.tool = Tool::Select;
                     }
-                    Some(k) => self.start_transform(k),
+                    Some(k) => self.choose_handles(k),
                 }
             }
         }

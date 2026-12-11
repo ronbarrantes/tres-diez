@@ -54,11 +54,15 @@ along the top: shapes, duplicate, mirror and join / subtract for objects;
 extrude, bevel and the rest while editing. **Edit** on the left switches
 editing on and off (Tab does too).
 
-- With the key, it follows the pointer from where it is. Moves slide
-  along the floor, so things keep their height.
-- With the button, drag it: press, move, and let go where you want it.
-  The key works this way too: while moving, a drag carries the object
-  instead of turning the view.
+- **The buttons give handles** on the selection (an object, or points,
+  edges and faces in edit mode): drag an arrow to move along it, a ring
+  to turn around that axis, a cube to stretch along it. The square in the
+  middle moves freely or scales evenly; with Move, dragging the object
+  itself moves it too. Clicks still select, and dragging empty space
+  turns the view. **Q** or **Esc** puts the handles away.
+- **The keys follow the pointer** from where it is. Moves slide along
+  the floor, so things keep their height. A drag carries it instead of
+  turning the view.
 - **X**, **Y** or **Z** locks it to an axis; press it again to free it.
   Or hold **Shift**: it keeps to the direction it's moving most.
 - Type a number for an exact amount: `W`, `X`, `30`, **Enter** moves 30 mm

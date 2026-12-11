@@ -67,6 +67,9 @@ precision.
    works anywhere (`move x 5mm`). The grid is 1 inch with inches. Files
    stay in mm. Also in v0.9: the shelf along the top, one Edit switch,
    Shift keeps a move to one direction and V snaps onto corners.
+10. [x] **Handles** (v0.10). The Move, Rotate and Scale buttons put
+   handles on the selection: arrows, rings and cubes per axis and a square
+   in the middle, the same size on screen at any zoom. In edit mode too.
 
 ## Phase 3: built for printing
 

@@ -77,6 +77,10 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
         "Move, rotate, scale",
         &[
             ("W / E / R", "move / rotate / scale the selected object"),
+            (
+                "Move / Rotate / Scale buttons",
+                "handles: drag an arrow, ring or cube (the square: freely)",
+            ),
             ("Pointer", "it follows; moves slide along the floor"),
             (
                 "Drag",
