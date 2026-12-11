@@ -1481,13 +1481,15 @@ impl App {
                 Kind::Rotate => "Circle the pointer around it",
                 Kind::Scale => "Pointer away or towards it",
             };
-            let what = if t.extrude {
+            let what = if t.by_drag == Some(true) && t.start.is_none() {
+                "Drag it where you want it"
+            } else if t.extrude {
                 "Move the pointer to pull it out"
             } else {
                 what
             };
             return format!(
-                "{what}  ·  X Y Z lock an axis  ·  type a number  ·  Ctrl snap  ·  Enter or click apply  ·  Esc cancel"
+                "{what}  ·  X Y Z lock an axis  ·  type a number  ·  Ctrl snap  ·  Enter, click or let go to apply  ·  Esc cancel"
             );
         }
         if self.tool == Tool::Select {

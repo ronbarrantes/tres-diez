@@ -64,10 +64,14 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("W / E / R", "move / rotate / scale the selected object"),
             ("Pointer", "it follows; moves slide along the floor"),
+            (
+                "Drag",
+                "carry it, let go to apply (the buttons work this way)",
+            ),
             ("X / Y / Z", "lock to an axis (again to free it)"),
             ("12.5", "type an exact amount: mm, degrees or a factor"),
             ("Ctrl", "hold to snap: 1 mm, 15°, 0.1"),
-            ("Enter or click", "apply"),
+            ("Enter, click or let go", "apply"),
             ("Esc or right-click", "cancel"),
         ],
     ),

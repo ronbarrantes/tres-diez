@@ -173,8 +173,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     let box_from = app.edit.as_ref().and_then(|e| e.box_from);
+    // While moving, turning or scaling, a drag with the main button carries
+    // the object (it lets go where the drag ends) instead of turning the view.
+    let carrying = (app.transform.is_some()
+        || app.edit.as_ref().is_some_and(|e| e.inset.is_some()))
+        && response.dragged_by(egui::PointerButton::Primary)
+        && !ui.input(|i| i.modifiers.shift);
     let drag = response.drag_delta();
-    if drag != egui::Vec2::ZERO && box_from.is_none() {
+    if drag != egui::Vec2::ZERO && box_from.is_none() && !carrying {
         let shift = ui.input(|i| i.modifiers.shift);
         let pan = response.dragged_by(egui::PointerButton::Secondary)
             || response.dragged_by(egui::PointerButton::Middle)
@@ -206,7 +212,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let mm = crate::transform::camera_mm_per_point(&app.camera, rect.height());
         app.update_inset(pointer, mm);
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        if response.clicked() {
+        if response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary) {
             app.apply_inset();
         } else if response.secondary_clicked() {
             app.cancel_inset();
@@ -214,14 +220,36 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     if app.transform.is_some() {
         transforming = true;
-        if app.transform.as_ref().is_some_and(|t| t.start.is_none()) {
-            let anchor = pointer.and_then(|p| grab_point(app, &proj, p));
+        // It starts from where the pointer first is inside the view, so
+        // starting from a button or menu doesn't make it jump.
+        // Started from a button or menu, it waits for a press and drag.
+        let inside = response.hover_pos().map(|p| Vec2::new(p.x, p.y));
+        let pressed = response
+            .drag_started_by(egui::PointerButton::Primary)
+            .then(|| response.interact_pointer_pos())
+            .flatten()
+            .map(|p| Vec2::new(p.x, p.y));
+        if let Some(t) = app.transform.as_mut() {
+            if t.by_drag.is_none() {
+                t.by_drag = Some(inside.is_none());
+            }
+        }
+        let by_drag = app.transform.as_ref().and_then(|t| t.by_drag) == Some(true);
+        let from = if by_drag { pressed } else { inside };
+        if app.transform.as_ref().is_some_and(|t| t.start.is_none()) && from.is_some() {
+            let anchor = from.and_then(|p| grab_point(app, &proj, p));
             if let Some(t) = app.transform.as_mut() {
-                t.start = pointer;
+                t.start = from;
                 t.anchor = anchor;
             }
         }
         let t = app.transform.clone().unwrap();
+        // Waiting for a drag: nothing moves until it starts.
+        let pointer = if by_drag && t.start.is_none() {
+            None
+        } else {
+            pointer
+        };
         app.preview = t.compute(pointer, &app.camera, &proj, rect.height(), app.snap);
         let shift = ui.input(|i| i.modifiers.shift);
         if let (true, Kind::Move, Some(anchor), Some(p)) = (shift, t.kind, t.anchor, pointer) {
@@ -237,7 +265,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
-        if response.clicked() {
+        if (response.clicked() && !by_drag)
+            || response.drag_stopped_by(egui::PointerButton::Primary)
+        {
             app.apply_transform();
         } else if response.secondary_clicked() {
             app.cancel_transform();
