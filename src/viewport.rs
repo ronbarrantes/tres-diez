@@ -10,6 +10,7 @@ use glam::{Mat4, Vec2, Vec3};
 use crate::app::{App, ScrollMode};
 use crate::edit::{Elem, Pick};
 use crate::edit_mode::Drawn;
+use crate::handles::{Handles, Part};
 use crate::mesh::Mesh;
 use crate::poly::PolyMesh;
 use crate::render::{Frame, Item, Line};
@@ -18,10 +19,20 @@ use crate::transform::Kind;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tool {
     Select,
+    /// Move, rotate or scale with handles on the selection; clicks still
+    /// select.
+    Handles(Kind),
     /// Measuring: waiting for the first point, or the second.
     Measure {
         first: Option<Vec3>,
     },
+}
+
+impl Tool {
+    /// Clicks pick things (the select tool, and the handles).
+    pub fn selects(self) -> bool {
+        matches!(self, Tool::Select | Tool::Handles(_))
+    }
 }
 
 /// How far, in points, a click may be from a corner and still snap to it.
@@ -104,9 +115,88 @@ fn pick(app: &App, proj: &Projector, aspect: f32, at: Pos2) -> Option<(usize, Ve
     Some((index, corner.unwrap_or(hit.point)))
 }
 
+/// Where the handles sit and how big: on the selected object, or on the
+/// selected points, edges or faces.
+fn handles_for(app: &App, kind: Kind, proj: &Projector) -> Option<Handles> {
+    let base = if let Some(e) = &app.edit {
+        let poly = app.edit_poly()?;
+        crate::edit_mode::centre_of(&poly, &e.sel.point_set(&poly))?
+    } else {
+        let (lo, hi) = app.scene.selected()?.mesh.bounds()?;
+        (lo + hi) / 2.0
+    };
+    // They follow a move as it's dragged.
+    let origin = match &app.transform {
+        Some(t) if t.kind == Kind::Move => app.preview.0.transform_point3(base),
+        _ => base,
+    };
+    let o = proj.to_screen(origin)?;
+    let r = proj.to_screen(origin + app.camera.right())?;
+    Some(Handles {
+        kind,
+        origin,
+        mm_per_point: 1.0 / o.distance(r).max(1e-6),
+        right: app.camera.right(),
+        up: app.camera.up(),
+    })
+}
+
+/// Which handles to show: the ones being dragged, or the chosen tool's.
+fn handles_kind(app: &App) -> Option<Kind> {
+    match (&app.transform, app.tool) {
+        (Some(t), _) if !t.extrude => Some(t.kind),
+        (None, Tool::Handles(k)) => Some(k),
+        _ => None,
+    }
+}
+
+fn projector(app: &App, rect: Rect) -> Projector {
+    let aspect = rect.width() / rect.height().max(1.0);
+    Projector {
+        rect,
+        matrix: app.camera.projection(aspect) * app.camera.view_matrix(),
+        camera: app.camera,
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let aspect = rect.width() / rect.height().max(1.0);
+
+    // ----- Grabbing a handle (before the view turns with the drag) -----
+    if let (None, Tool::Handles(kind)) = (&app.transform, app.tool) {
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            let proj = projector(app, rect);
+            // Where the press began, not where the pointer is by the time
+            // it counts as a drag.
+            let press = ui
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos());
+            let part =
+                press.and_then(|p| handles_for(app, kind, &proj)?.hit(&proj, Vec2::new(p.x, p.y)));
+            // Off the handles, grabbing the selected object moves it freely.
+            let on_object = part.is_none()
+                && app.edit.is_none()
+                && press
+                    .and_then(|p| pick(app, &proj, aspect, p))
+                    .map(|(i, _)| i)
+                    == app.scene.selected
+                && app.scene.selected.is_some();
+            if let (Some(p), true) = (press, part.is_some() || on_object) {
+                let anchor = grab_point(app, &proj, Vec2::new(p.x, p.y));
+                app.start_transform(kind);
+                app.tool = Tool::Handles(kind);
+                if let Some(t) = app.transform.as_mut() {
+                    t.by_drag = Some(true);
+                    t.start = Some(Vec2::new(p.x, p.y));
+                    t.anchor = anchor;
+                    if let Some(Part::Axis(a)) = part {
+                        t.axis = Some(a);
+                    }
+                }
+            }
+        }
+    }
 
     // ----- Moving around -----
     if response.hovered() {
@@ -194,11 +284,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     let view = app.camera.view_matrix();
     let projection = app.camera.projection(aspect);
-    let proj = Projector {
-        rect,
-        matrix: projection * view,
-        camera: app.camera,
-    };
+    let proj = projector(app, rect);
 
     // ----- Moving, turning, scaling -----
     let pointer = response
@@ -276,7 +362,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // ----- Edit mode: hovering, clicking, box select -----
-    let editing = app.edit.is_some() && app.tool == Tool::Select && !transforming;
+    let editing = app.edit.is_some() && app.tool.selects() && !transforming;
     let mut box_area = None;
     if let Some(from) = box_from {
         let to = response
@@ -359,7 +445,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(at) = response.interact_pointer_pos() {
             let picked = pick(app, &proj, aspect, at);
             match app.tool {
-                Tool::Select => {
+                Tool::Select | Tool::Handles(_) => {
                     app.scene.selected = picked.map(|(i, _)| i);
                     if let Some(o) = app.scene.selected() {
                         let text = format!("{}: {}", o.name, crate::units::dims(o.mesh.size()));
@@ -396,6 +482,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let editing_object = app.edit.as_ref().map(|e| e.object);
     if editing_object.is_some() {
         edit_drawing(app, &mut items, &mut lines);
+    }
+    if let Some(kind) = handles_kind(app) {
+        if let Some(h) = handles_for(app, kind, &proj) {
+            let hot = match &app.transform {
+                Some(t) => t
+                    .axis
+                    .map(Part::Axis)
+                    .or(Some(Part::Middle))
+                    .filter(|_| t.start.is_some()),
+                None => response
+                    .hover_pos()
+                    .and_then(|p| h.hit(&proj, Vec2::new(p.x, p.y))),
+            };
+            lines.extend(h.lines(hot));
+        }
     }
     for (i, o) in app.scene.objects.iter().enumerate() {
         if !o.visible || editing_object == Some(i) {
@@ -682,7 +783,7 @@ fn canvas_lines(bed: Vec3) -> Vec<Line> {
     lines
 }
 
-fn box_lines(lines: &mut Vec<Line>, lo: Vec3, hi: Vec3, color: [f32; 4], on_top: bool) {
+pub fn box_lines(lines: &mut Vec<Line>, lo: Vec3, hi: Vec3, color: [f32; 4], on_top: bool) {
     let c = |i: usize| {
         Vec3::new(
             if i & 1 == 0 { lo.x } else { hi.x },

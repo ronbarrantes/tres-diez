@@ -9,6 +9,7 @@ mod commands;
 mod edit;
 mod edit_mode;
 mod formats;
+mod handles;
 mod help;
 mod mesh;
 mod poly;

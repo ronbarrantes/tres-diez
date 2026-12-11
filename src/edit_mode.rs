@@ -112,7 +112,10 @@ impl App {
             return self.warn("Select an object to edit first (click it)");
         };
         self.transform = None;
-        self.tool = crate::viewport::Tool::Select;
+        // The handles stay on, for the selected points, edges or faces.
+        if !self.tool.selects() {
+            self.tool = crate::viewport::Tool::Select;
+        }
         self.edit = Some(EditState::new(i, self.edit_mode));
         self.say(format!(
             "Editing {}: click {}. 1 points, 2 edges, 3 faces. Tab to finish",
