@@ -1,9 +1,10 @@
 //! The command line: everything can be typed, like AutoCAD. Sizes are in
-//! millimetres and angles in degrees.
+//! the chosen unit (or say one: 5mm, 2cm, 1in) and angles in degrees.
 
 use crate::camera::View;
 use crate::formats::Format;
 use crate::shapes::Shape;
+use crate::units::{parse_length, Unit};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Axis {
@@ -59,6 +60,8 @@ pub enum Command {
     Split(Axis, Option<f32>),
     Rename(String),
     Canvas([f32; 3]),
+    /// Show and type lengths in mm, cm or inches.
+    Units(Unit),
     /// Edit mode: points, edges and faces (Tab).
     Edit,
     /// Select everything in edit mode, or nothing (A).
@@ -176,7 +179,11 @@ pub const LIST: &[(&str, &str)] = &[
     ("rename case", "rename the selected object"),
     (
         "canvas 100 120 100",
-        "set the canvas size in mm, e.g. your printer's",
+        "set the canvas size, e.g. your printer's",
+    ),
+    (
+        "units in",
+        "show and type lengths in mm, cm or in (5mm, 2cm, 1in work anywhere)",
     ),
     ("edit", "edit mode: points, edges, faces (Tab)"),
     ("all", "edit mode: select all, or nothing (A)"),
@@ -264,51 +271,57 @@ pub const LIST: &[(&str, &str)] = &[
     ("help", "show keys and commands (F1)"),
 ];
 
+/// Lengths without a unit are in the unit chosen in the app.
 pub fn parse(line: &str) -> Result<Command, String> {
+    parse_in(line, crate::units::current())
+}
+
+/// Lengths without a unit are in `unit`; with one (5mm, 2cm, 1in) in that.
+/// Commands always hold millimetres.
+pub fn parse_in(line: &str, unit: Unit) -> Result<Command, String> {
     let lower = line.trim().to_lowercase();
     let mut words = lower.split_whitespace();
     let Some(verb) = words.next() else {
         return Err("Type a command, e.g. help".into());
     };
     let rest: Vec<&str> = words.collect();
-    let number = |w: &str| -> Result<f32, String> {
-        w.trim_end_matches("mm")
+    // A plain number: a factor, degrees, a count.
+    let plain = |w: &str| -> Result<f32, String> {
+        w.trim_end_matches('°')
             .parse::<f32>()
             .ok()
             .filter(|n| n.is_finite())
             .ok_or_else(|| format!("'{w}' isn't a number"))
     };
-    let numbers = || -> Result<Vec<f32>, String> {
-        rest.iter()
-            .map(|w| {
-                w.trim_end_matches("mm")
-                    .parse::<f32>()
-                    .ok()
-                    .filter(|n| n.is_finite())
-                    .ok_or_else(|| format!("'{w}' isn't a number"))
-            })
-            .collect()
+    // A length, in mm.
+    let length = |w: &str| -> Result<f32, String> {
+        parse_length(w, unit).ok_or_else(|| format!("'{w}' isn't a length: try 5, 5mm, 2cm or 1in"))
     };
+    let numbers = || -> Result<Vec<f32>, String> { rest.iter().map(|w| plain(w)).collect() };
+    let lengths = || -> Result<Vec<f32>, String> { rest.iter().map(|w| length(w)).collect() };
     let one = |what: &str| -> Result<f32, String> {
         match numbers()?.as_slice() {
             [n] => Ok(*n),
             _ => Err(format!("{verb} needs one number: {what}")),
         }
     };
-    let axis_and_number = |what: &str| -> Result<(Axis, f32), String> {
+    let one_length = |what: &str| -> Result<f32, String> {
+        match lengths()?.as_slice() {
+            [n] => Ok(*n),
+            _ => Err(format!("{verb} needs one length: {what}")),
+        }
+    };
+    let axis_and = |what: &str, convert: &dyn Fn(&str) -> Result<f32, String>| {
         let usage = || format!("{verb} needs an axis and a number, e.g. {what}");
         let [a, n] = rest.as_slice() else {
             return Err(usage());
         };
         let axis = Axis::parse(a).ok_or_else(usage)?;
-        let n = n
-            .trim_end_matches("mm")
-            .parse::<f32>()
-            .ok()
-            .filter(|n| n.is_finite())
-            .ok_or_else(usage)?;
+        let n = convert(n).map_err(|_| usage())?;
         Ok((axis, n))
     };
+    let axis_and_number = |what: &str| axis_and(what, &plain);
+    let axis_and_length = |what: &str| axis_and(what, &length);
     // The original text after the verb, for names.
     let text = || {
         let t = line.trim();
@@ -361,17 +374,17 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "measure" | "m" | "dist" | "distance" => Command::Measure,
         "scale" => Command::Scale(positive(one("e.g. scale 25.4")?)?),
         "size" => {
-            let (axis, n) = axis_and_number("size x 65")?;
+            let (axis, n) = axis_and_length("size x 65")?;
             Command::Size(axis, positive(n)?)
         }
-        "fix" | "calibrate" => Command::Fix(positive(one("the real size in mm, e.g. fix 31.5")?)?),
+        "fix" | "calibrate" => Command::Fix(positive(one_length("the real size, e.g. fix 31.5")?)?),
         "move" | "mv" => {
-            if let Ok((axis, n)) = axis_and_number("move z 5") {
+            if let Ok((axis, n)) = axis_and_length("move z 5") {
                 let mut d = [0.0; 3];
                 d[axis.index()] = n;
                 Command::Move(d)
             } else {
-                match numbers()?.as_slice() {
+                match lengths()?.as_slice() {
                     [x, y, z] => Command::Move([*x, *y, *z]),
                     [x, y] => Command::Move([*x, *y, 0.0]),
                     _ => return Err("move needs x y z, e.g. move 10 0 0, or move z 5".into()),
@@ -383,7 +396,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
             Command::Rotate(axis, n)
         }
         "drop" | "floor" => Command::Drop,
-        "canvas" | "bed" => match numbers()?.as_slice() {
+        "canvas" | "bed" => match lengths()?.as_slice() {
             [x, y, z] => Command::Canvas([positive(*x)?, positive(*y)?, positive(*z)?]),
             [x] => Command::Canvas([positive(*x)?; 3]),
             _ => return Err("canvas needs width depth height, e.g. canvas 100 120 100".into()),
@@ -395,7 +408,11 @@ pub fn parse(line: &str) -> Result<Command, String> {
             return parse(shape_line);
         }
         "box" | "cube" | "cuboid" | "cylinder" | "cyl" | "tube" | "sphere" | "ball" | "cone"
-        | "plane" | "torus" | "ring" | "donut" => Command::Add(shape(verb, &numbers()?)?),
+        | "plane" | "torus" | "ring" | "donut" => Command::Add(shape(verb, &rest, unit)?),
+        "units" | "unit" => match rest.as_slice() {
+            [u] => Command::Units(Unit::parse(u).ok_or("units can be mm, cm or in")?),
+            _ => return Err("units needs mm, cm or in, e.g. units in".into()),
+        },
         "ref" | "reference" => Command::Reference,
         "hide" | "show" => Command::Hide,
         "delete" | "del" | "remove" | "rm" => Command::Delete,
@@ -407,9 +424,9 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "split" | "halve" | "slice" => match rest.as_slice() {
             [] => Command::Split(Axis::Z, None),
             [a] if Axis::parse(a).is_some() => Command::Split(Axis::parse(a).unwrap(), None),
-            [n] => Command::Split(Axis::Z, Some(number(n)?)),
+            [n] => Command::Split(Axis::Z, Some(length(n)?)),
             [a, n] if Axis::parse(a).is_some() => {
-                Command::Split(Axis::parse(a).unwrap(), Some(number(n)?))
+                Command::Split(Axis::parse(a).unwrap(), Some(length(n)?))
             }
             _ => return Err("split takes an axis and where, e.g. split z 5".into()),
         },
@@ -429,15 +446,15 @@ pub fn parse(line: &str) -> Result<Command, String> {
         }
         "edit" | "tab" => Command::Edit,
         "all" | "selectall" | "none" => Command::SelectAll,
-        "extrude" | "ex" => match numbers()?.as_slice() {
+        "extrude" | "ex" => match lengths()?.as_slice() {
             [] => Command::Extrude(None),
             [n] => Command::Extrude(Some(*n)),
-            _ => return Err("extrude takes one number: how far, in mm".into()),
+            _ => return Err("extrude takes one length: how far".into()),
         },
-        "inset" => match numbers()?.as_slice() {
+        "inset" => match lengths()?.as_slice() {
             [] => Command::Inset(None),
             [n] => Command::Inset(Some(positive(*n)?)),
-            _ => return Err("inset takes one number: how far in, in mm".into()),
+            _ => return Err("inset takes one length: how far in".into()),
         },
         "bevel" | "chamfer" | "fillet" | "round" => {
             let steps = if verb == "round" || verb == "fillet" {
@@ -445,13 +462,17 @@ pub fn parse(line: &str) -> Result<Command, String> {
             } else {
                 1
             };
-            match numbers()?.as_slice() {
+            let usage = "bevel takes a width, then how many steps (1 to 32)";
+            match rest.as_slice() {
                 [] => Command::Bevel(None, steps),
-                [w] => Command::Bevel(Some(positive(*w)?), steps),
-                [w, n] if n.fract() == 0.0 && (1.0..=32.0).contains(n) => {
-                    Command::Bevel(Some(positive(*w)?), *n as u32)
-                }
-                _ => return Err("bevel takes a width in mm, then how many steps (1 to 32)".into()),
+                [w] => Command::Bevel(Some(positive(length(w)?)?), steps),
+                [w, n] => match plain(n) {
+                    Ok(n) if n.fract() == 0.0 && (1.0..=32.0).contains(&n) => {
+                        Command::Bevel(Some(positive(length(w)?)?), n as u32)
+                    }
+                    _ => return Err(usage.into()),
+                },
+                _ => return Err(usage.into()),
             }
         }
         "cut" | "loopcut" => Command::LoopCut(count(1, 64)?),
@@ -459,19 +480,19 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "grow" | "more" => Command::Grow(true),
         "shrink" | "less" => Command::Grow(false),
         "shell" | "solidify" | "hollow" | "walls" => {
-            let n = one("the wall thickness in mm, e.g. shell 1.6")?;
+            let n = one_length("the wall thickness, e.g. shell 1.6")?;
             if n == 0.0 {
                 return Err("The walls need some thickness".into());
             }
             Command::Shell(n)
         }
         "at" | "place" | "put" => {
-            if let Ok((axis, n)) = axis_and_number("at z 0") {
+            if let Ok((axis, n)) = axis_and_length("at z 0") {
                 let mut at = [None; 3];
                 at[axis.index()] = Some(n);
                 Command::At(at)
             } else {
-                match numbers()?.as_slice() {
+                match lengths()?.as_slice() {
                     [x, y, z] => Command::At([Some(*x), Some(*y), Some(*z)]),
                     _ => return Err("at needs x y z, or an axis: at 10 0 0, at z 0".into()),
                 }
@@ -479,10 +500,10 @@ pub fn parse(line: &str) -> Result<Command, String> {
         }
         "knife" | "connect" | "k" => Command::Knife,
         "merge" => Command::Merge,
-        "weld" => match numbers()?.as_slice() {
+        "weld" => match lengths()?.as_slice() {
             [] => Command::Weld(0.01),
             [n] => Command::Weld(positive(*n)?),
-            _ => return Err("weld takes one number: the distance in mm".into()),
+            _ => return Err("weld takes one length: how close".into()),
         },
         "fill" | "face" => Command::Fill,
         "bridge" => Command::Bridge,
@@ -510,14 +531,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
             let [n, a, step, more @ ..] = rest.as_slice() else {
                 return Err(usage());
             };
-            let num = |w: &str| {
-                w.trim_end_matches("mm")
-                    .trim_end_matches('°')
-                    .parse::<f32>()
-                    .ok()
-                    .filter(|v| v.is_finite())
-                    .ok_or_else(usage)
-            };
+            let num = |w: &str| plain(w).map_err(|_| usage());
             let count = num(n)?;
             if count.fract() != 0.0 || !(2.0..=500.0).contains(&count) {
                 return Err("array makes 2 to 500 copies in all".into());
@@ -534,7 +548,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
             Command::Array {
                 count: count as u32,
                 axis,
-                step: num(step)?,
+                step: length(step).map_err(|_| usage())?,
                 scale,
                 turn,
             }
@@ -548,7 +562,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
 
 /// A starting shape from its name and numbers; missing numbers take the
 /// default size.
-fn shape(word: &str, n: &[f32]) -> Result<Shape, String> {
+fn shape(word: &str, words: &[&str], unit: Unit) -> Result<Shape, String> {
     let default = match word {
         "box" | "cube" | "cuboid" => Shape::DEFAULTS[0],
         "cylinder" | "cyl" | "tube" => Shape::DEFAULTS[1],
@@ -558,6 +572,24 @@ fn shape(word: &str, n: &[f32]) -> Result<Shape, String> {
         _ => Shape::DEFAULTS[5],
     };
     let usage = || format!("Try: {}", default.usage());
+    // Which number is the count of sides; the rest are lengths.
+    let sides_at = match default {
+        Shape::Sphere(..) => Some(1),
+        Shape::Cylinder(..) | Shape::Cone(..) | Shape::Torus(..) => Some(2),
+        _ => None,
+    };
+    let n = words
+        .iter()
+        .enumerate()
+        .map(|(i, w)| {
+            if Some(i) == sides_at {
+                w.parse::<f32>().ok().filter(|v| v.is_finite())
+            } else {
+                parse_length(w, unit)
+            }
+            .ok_or_else(|| format!("'{w}' isn't a number. {}", usage()))
+        })
+        .collect::<Result<Vec<f32>, String>>()?;
     if n.iter().any(|&v| v <= 0.0) {
         return Err(format!("Sizes need to be more than 0. {}", usage()));
     }
@@ -694,6 +726,24 @@ mod tests {
         );
         assert_eq!(parse("loop"), Ok(Command::Loop));
         assert!(parse("array 5 x 12 scale").is_err());
+    }
+
+    #[test]
+    fn lengths_take_units() {
+        let inch = |l: &str| parse_in(l, Unit::Inch).unwrap();
+        assert_eq!(inch("move x 1"), Command::Move([25.4, 0.0, 0.0]));
+        assert_eq!(inch("move x 5mm"), Command::Move([5.0, 0.0, 0.0]));
+        assert_eq!(parse("size z 2cm").unwrap(), Command::Size(Axis::Z, 20.0));
+        // Sides stay a count; angles and factors have no unit.
+        assert_eq!(
+            inch("cylinder 1 2 32"),
+            Command::Add(Shape::Cylinder(25.4, 50.8, 32))
+        );
+        assert_eq!(inch("rotate z 90"), Command::Rotate(Axis::Z, 90.0));
+        assert_eq!(inch("scale 2"), Command::Scale(2.0));
+        assert_eq!(inch("bevel 0.1 4"), Command::Bevel(Some(2.54), 4));
+        assert_eq!(parse("units in").unwrap(), Command::Units(Unit::Inch));
+        assert!(parse("move x 3km").is_err());
     }
 
     #[test]

@@ -19,6 +19,20 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Units",
+        &[
+            ("units mm / cm / in", "show and type lengths in that unit"),
+            (
+                "5mm, 2cm, 1in",
+                "say a unit to use it once, e.g. move x 1in",
+            ),
+            (
+                "View menu",
+                "or pick the units there, or on the canvas size",
+            ),
+        ],
+    ),
+    (
         "Look around",
         &[
             ("Arrows", "orbit"),
@@ -69,6 +83,7 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "carry it, let go to apply (the buttons work this way)",
             ),
             ("X / Y / Z", "lock to an axis (again to free it)"),
+            ("Shift", "hold to keep to the direction it moves most"),
             ("12.5", "type an exact amount: mm, degrees or a factor"),
             ("Ctrl", "hold to snap: 1 mm, 15°, 0.1"),
             ("Enter, click or let go", "apply"),
@@ -83,7 +98,7 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("Esc", "deselect, or stop measuring"),
             ("M", "measure: click two points"),
             (
-                "Shift (while moving)",
+                "Hold V (while moving)",
                 "snap onto a corner of another object",
             ),
             ("Shift+R", "make it a reference, or a part again"),
@@ -168,7 +183,7 @@ than the one before (also in the panel on the right).
 Exact positions: type them in the panel on the right (drag or click a \
 number), or use at: at z 0 puts the selected points (or the object's \
 bottom) at height 0; at 10 0 5 puts their middle there. While moving \
-with W, hold Shift to snap onto the nearest corner of other geometry.
+with W, hold V to snap onto the nearest corner of other geometry.
 
 Rounded or chamfered edges: select edges (2, then click; double-click \
 for a whole loop), Ctrl+B, move the pointer right or type the width, \

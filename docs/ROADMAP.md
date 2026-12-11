@@ -30,8 +30,10 @@ precision.
    and torus with exact sizes (Shift+A or `box 40 20 5`); W / E / R to
    move, rotate and scale with the pointer, X / Y / Z axis locks, typed
    amounts and Ctrl snapping. Since v0.8.1 the buttons wait for a drag
-   (no jump), and a drag carries the object instead of turning the view. Since v0.8.2 the tool bar on the left scrolls when the
-   window is too short for it.
+   (no jump), and a drag carries the object instead of turning the view. Since v0.8.3 the left bar is short (select, move, rotate,
+   scale, measure, add, an Edit switch, points / edges / faces) and the
+   tools sit on a shelf along the top that spills onto more rows. Shift
+   keeps a move to one direction; holding V snaps onto corners.
 2. [x] **Edit mode** (v0.3). Tab in; select points, edges or faces
    (click, Shift+click, A, B box select); move them with W / E / R;
    extrude, inset, loop cut, knife, merge, weld, fill holes and make
@@ -47,7 +49,7 @@ precision.
 4. [x] **Precision and selecting** (v0.6).
    - Walls: `shell 1.6` hollows a part into walls; selected faces become
      the opening (a case, a box).
-   - Exact positions in the side panel and with `at z 0`; Shift snaps
+   - Exact positions in the side panel and with `at z 0`; holding V snaps
      onto other geometry's corners while moving.
    - Loop select (double-click or Alt+click), grow and shrink (] [).
 5. [x] **Bevel** (v0.7). Round or chamfer edges (Ctrl+B or `bevel 1 4`):
@@ -60,6 +62,11 @@ precision.
    slicers open and tres-diez reopens fully editable; the browser keeps
    the last scene; the desktop asks before closing unsaved work.
 8. [ ] Settings that stick: canvas size, scroll mode.
+9. [x] **Units** (v0.9). Show and type lengths in mm, cm or inches
+   (`units in`, the View menu or the canvas size); a unit after a number
+   works anywhere (`move x 5mm`). The grid is 1 inch with inches. Files
+   stay in mm. Also in v0.9: the shelf along the top, one Edit switch,
+   Shift keeps a move to one direction and V snaps onto corners.
 
 ## Phase 3: built for printing
 

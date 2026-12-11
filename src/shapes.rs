@@ -46,14 +46,20 @@ impl Shape {
     }
 
     /// The command that makes it, e.g. "box 20 20 20".
+    /// The command that makes it, with lengths in the chosen unit.
     pub fn command(self) -> String {
+        let u = crate::units::current();
+        let l = |mm: f32| {
+            let s = format!("{:.*}", u.decimals(), mm / u.mm());
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        };
         match self {
-            Shape::Box(s) => format!("box {} {} {}", s.x, s.y, s.z),
-            Shape::Cylinder(d, h, n) => format!("cylinder {d} {h} {n}"),
-            Shape::Sphere(d, n) => format!("sphere {d} {n}"),
-            Shape::Cone(d, h, n) => format!("cone {d} {h} {n}"),
-            Shape::Plane(w, d) => format!("plane {w} {d}"),
-            Shape::Torus(d, t, n) => format!("torus {d} {t} {n}"),
+            Shape::Box(s) => format!("box {} {} {}", l(s.x), l(s.y), l(s.z)),
+            Shape::Cylinder(d, h, n) => format!("cylinder {} {} {n}", l(d), l(h)),
+            Shape::Sphere(d, n) => format!("sphere {} {n}", l(d)),
+            Shape::Cone(d, h, n) => format!("cone {} {} {n}", l(d), l(h)),
+            Shape::Plane(w, d) => format!("plane {} {}", l(w), l(d)),
+            Shape::Torus(d, t, n) => format!("torus {} {} {n}", l(d), l(t)),
         }
     }
 

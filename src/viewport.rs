@@ -177,8 +177,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // the object (it lets go where the drag ends) instead of turning the view.
     let carrying = (app.transform.is_some()
         || app.edit.as_ref().is_some_and(|e| e.inset.is_some()))
-        && response.dragged_by(egui::PointerButton::Primary)
-        && !ui.input(|i| i.modifiers.shift);
+        && response.dragged_by(egui::PointerButton::Primary);
     let drag = response.drag_delta();
     if drag != egui::Vec2::ZERO && box_from.is_none() && !carrying {
         let shift = ui.input(|i| i.modifiers.shift);
@@ -250,17 +249,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         } else {
             pointer
         };
-        app.preview = t.compute(pointer, &app.camera, &proj, rect.height(), app.snap);
+        // Shift keeps it to one direction; holding V snaps onto a point.
         let shift = ui.input(|i| i.modifiers.shift);
-        if let (true, Kind::Move, Some(anchor), Some(p)) = (shift, t.kind, t.anchor, pointer) {
+        app.preview = t.compute(pointer, &app.camera, &proj, rect.height(), app.snap, shift);
+        let v = ui.input(|i| i.key_down(egui::Key::V));
+        if let (true, Kind::Move, Some(anchor), Some(p)) = (v, t.kind, t.anchor, pointer) {
             if let Some(target) = snap_point(app, &proj, Pos2::new(p.x, p.y)) {
                 let d = target - anchor;
                 app.preview = (
                     Mat4::from_translation(d),
-                    format!(
-                        "Move onto a point: x {:.2}, y {:.2}, z {:.2} mm",
-                        d.x, d.y, d.z
-                    ),
+                    format!("Move onto a point: {}", crate::units::xyz(d)),
                 );
             }
         }
@@ -364,7 +362,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Select => {
                     app.scene.selected = picked.map(|(i, _)| i);
                     if let Some(o) = app.scene.selected() {
-                        let text = format!("{}: {} mm", o.name, crate::app::dims(o.mesh.size()));
+                        let text = format!("{}: {}", o.name, crate::units::dims(o.mesh.size()));
                         app.say(text);
                     }
                 }
@@ -379,11 +377,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.tool = Tool::Measure { first: None };
                         let d = b - a;
                         app.say(format!(
-                            "{:.2} mm  (x {:.2}, y {:.2}, z {:.2}). Click again for another, Esc to stop",
-                            d.length(),
-                            d.x.abs(),
-                            d.y.abs(),
-                            d.z.abs()
+                            "{}  ({}). Click again for another, Esc to stop",
+                            crate::units::len(d.length()),
+                            crate::units::xyz(d.abs()),
                         ));
                     }
                 },
@@ -513,7 +509,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             label(
                 &painter,
                 mid,
-                &format!("{:.2} mm", a.distance(b)),
+                &crate::units::len(a.distance(b)),
                 yellow,
                 &label_font,
             );
@@ -527,7 +523,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 label(
                     &painter,
                     mid,
-                    &format!("{:.2} mm", a.distance(b)),
+                    &crate::units::len(a.distance(b)),
                     yellow,
                     &label_font,
                 );
@@ -547,7 +543,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     painter.text(
         corner,
         egui::Align2::LEFT_TOP,
-        format!("{mode}  ·  grid 10 mm"),
+        format!(
+            "{mode}  ·  grid {}",
+            match crate::units::current() {
+                crate::units::Unit::Inch => "1 in",
+                _ => "10 mm",
+            }
+        ),
         egui::FontId::proportional(12.0),
         Color32::from_gray(140),
     );
@@ -627,9 +629,10 @@ fn axis_gizmo(painter: &egui::Painter, app: &App, rect: Rect) {
     }
 }
 
-/// The canvas: its floor with a 10 mm grid, its box, and the X and Y axes
+/// The canvas: its floor with a grid (10 mm, or an inch), its box, and the X and Y axes
 /// from the middle.
 fn canvas_lines(bed: Vec3) -> Vec<Line> {
+    let step = crate::units::current().grid();
     let mut lines = Vec::new();
     let (hx, hy) = (bed.x / 2.0, bed.y / 2.0);
     let minor = [0.24, 0.25, 0.28, 1.0];
@@ -643,7 +646,7 @@ fn canvas_lines(bed: Vec3) -> Vec<Line> {
                 on_top: false,
             });
         }
-        x += 10.0;
+        x += step;
     }
     let mut y = 0.0;
     while y <= hy + 1e-3 {
@@ -655,7 +658,7 @@ fn canvas_lines(bed: Vec3) -> Vec<Line> {
                 on_top: false,
             });
         }
-        y += 10.0;
+        y += step;
     }
     box_lines(
         &mut lines,
@@ -966,7 +969,7 @@ fn edit_marks(app: &App, proj: &Projector, painter: &egui::Painter) {
 }
 
 /// The moving corner nearest the pointer when a move starts: the one that
-/// Shift snaps onto other corners.
+/// Holding V snaps onto other corners.
 fn grab_point(app: &App, proj: &Projector, at: Vec2) -> Option<Vec3> {
     let at = Pos2::new(at.x, at.y);
     let candidates: Vec<Vec3> = match &app.edit {
