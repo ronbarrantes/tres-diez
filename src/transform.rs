@@ -6,6 +6,7 @@ use glam::{Mat4, Vec2, Vec3};
 
 use crate::camera::Camera;
 use crate::commands::Axis;
+use crate::units;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -160,7 +161,8 @@ impl Transform {
             Kind::Move => {
                 let axis_vec = axis_vec.or(self.along);
                 let d = if let Some(n) = typed {
-                    axis_vec.unwrap_or(Vec3::X) * n
+                    // Typed lengths are in the chosen unit.
+                    axis_vec.unwrap_or(Vec3::X) * n * units::current().mm()
                 } else if let Some((s, p)) = drag {
                     let delta = p - s;
                     let step = if snap { 1.0 } else { 0.1 };
@@ -222,10 +224,10 @@ impl Transform {
                 };
                 let text = match axis_vec {
                     Some(a) if self.extrude && self.axis.is_none() => {
-                        format!("Extrude {:.2} mm", d.dot(a))
+                        format!("Extrude {}", units::len(d.dot(a)))
                     }
-                    Some(a) => format!("{}{axis_name} {:.2} mm", self.label(), d.dot(a)),
-                    None => format!("Move x {:.2}, y {:.2}, z {:.2} mm", d.x, d.y, d.z),
+                    Some(a) => format!("{}{axis_name} {}", self.label(), units::len(d.dot(a))),
+                    None => format!("Move {}", units::xyz(d)),
                 };
                 (Mat4::from_translation(d), text)
             }

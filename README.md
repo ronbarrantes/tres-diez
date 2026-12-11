@@ -192,6 +192,16 @@ it's not watertight, and `fill` closes it.
 - **H** hides it, **B** puts it on the floor in the middle, **Delete**
   removes it, **Ctrl+Z** undoes.
 
+### Units
+
+Millimetres to start with. Pick **mm**, **cm** or **in** from the View
+menu, from the canvas size at the top right, or type `units in`. Sizes,
+positions, measurements, the canvas and typed numbers then use that
+unit, and the grid becomes 1 inch with inches. Say a unit to use
+another one once: `move x 5mm`, `size z 2cm`, `box 1in 2in 0.5in`.
+Exported files are always millimetres, which is what slicers expect.
+The browser remembers your choice, and a saved scene keeps its units.
+
 ### Measure
 
 - **M**, then click two points. Clicks near a corner snap to it. The

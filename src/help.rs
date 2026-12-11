@@ -19,6 +19,20 @@ pub const KEYS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Units",
+        &[
+            ("units mm / cm / in", "show and type lengths in that unit"),
+            (
+                "5mm, 2cm, 1in",
+                "say a unit to use it once, e.g. move x 1in",
+            ),
+            (
+                "View menu",
+                "or pick the units there, or on the canvas size",
+            ),
+        ],
+    ),
+    (
         "Look around",
         &[
             ("Arrows", "orbit"),

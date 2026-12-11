@@ -276,7 +276,10 @@ impl App {
                             &next.point_set(&out),
                             Mat4::from_translation(dir * d),
                         );
-                        self.edit_done(&format!("Extruded {d} mm"), Ok((moved, next)));
+                        self.edit_done(
+                            &format!("Extruded {}", crate::units::len(d)),
+                            Ok((moved, next)),
+                        );
                     }
                     Err(e) => self.warn(e),
                 }
@@ -285,18 +288,22 @@ impl App {
             (Command::Bevel(None, steps), ..) => self.start_bevel(*steps),
             (Command::Bevel(Some(w), steps), Some(poly), Some(sel)) => {
                 let edges = bevel_edges(&poly, &sel);
-                let what = format!("Bevelled {w} mm");
+                let what = format!("Bevelled {}", crate::units::len(*w));
                 self.edit_done(&what, edit::bevel(&poly, &edges, *w, *steps));
             }
             (Command::Bevel(Some(w), steps), ..) => {
                 let (w, steps) = (*w, *steps);
-                self.on_whole_result(&format!("Bevelled the sharp edges {w} mm"), |p| {
-                    edit::bevel(p, &edit::sharp_edges(p, 30.0), w, steps).map(|r| r.0)
-                });
+                self.on_whole_result(
+                    &format!("Bevelled the sharp edges {}", crate::units::len(w)),
+                    |p| edit::bevel(p, &edit::sharp_edges(p, 30.0), w, steps).map(|r| r.0),
+                );
             }
             (Command::Inset(Some(d)), Some(poly), Some(sel)) => {
                 let d = *d;
-                self.edit_done(&format!("Inset {d} mm"), edit::inset(&poly, &sel, d));
+                self.edit_done(
+                    &format!("Inset {}", crate::units::len(d)),
+                    edit::inset(&poly, &sel, d),
+                );
             }
             (Command::LoopCut(n), Some(poly), Some(sel)) => {
                 let what = if *n == 1 {
@@ -342,7 +349,10 @@ impl App {
                     out
                 });
                 if self.scene.selected().is_some() {
-                    self.say(format!("Welded {gone} points closer than {d} mm"));
+                    self.say(format!(
+                        "Welded {gone} points closer than {}",
+                        crate::units::len(d)
+                    ));
                 }
             }
             (Command::Subdivide(n), ..) => {
@@ -385,7 +395,7 @@ impl App {
             }
             (Command::Shell(t), poly, sel) => {
                 let t = *t;
-                let what = format!("Walls {t} mm thick");
+                let what = format!("Walls {} thick", crate::units::len(t));
                 match (poly, sel) {
                     (Some(poly), Some(sel)) => {
                         // Selected faces become the opening.
@@ -621,12 +631,12 @@ impl App {
             return self.say("Nothing changed");
         }
         if let Some(steps) = inset.bevel {
-            let text = format!("Bevelled {:.2} mm", inset.amount);
+            let text = format!("Bevelled {}", crate::units::len(inset.amount));
             let edges = bevel_edges(&poly, &sel);
             self.edit_done(&text, edit::bevel(&poly, &edges, inset.amount, steps));
             return;
         }
-        let text = format!("Inset {:.2} mm", inset.amount);
+        let text = format!("Inset {}", crate::units::len(inset.amount));
         self.edit_done(&text, edit::inset(&poly, &sel, inset.amount));
     }
 
@@ -649,7 +659,8 @@ impl App {
             inset.start = pointer;
         }
         inset.amount = match inset.typed.parse::<f32>().ok().filter(|v| v.is_finite()) {
-            Some(v) => v.max(0.0),
+            // Typed in the chosen unit.
+            Some(v) => (v * crate::units::current().mm()).max(0.0),
             None => match (inset.start, pointer) {
                 (Some(s), Some(p)) => {
                     let step = if snap { 0.5 } else { 0.05 };
@@ -659,9 +670,15 @@ impl App {
             },
         };
         self.preview.1 = match inset.bevel {
-            Some(1) => format!("Bevel {:.2} mm, flat (Up: rounder)", inset.amount),
-            Some(n) => format!("Bevel {:.2} mm, {n} steps round (Up / Down)", inset.amount),
-            None => format!("Inset {:.2} mm", inset.amount),
+            Some(1) => format!(
+                "Bevel {}, flat (Up: rounder)",
+                crate::units::len(inset.amount)
+            ),
+            Some(n) => format!(
+                "Bevel {}, {n} steps round (Up / Down)",
+                crate::units::len(inset.amount)
+            ),
+            None => format!("Inset {}", crate::units::len(inset.amount)),
         };
     }
 

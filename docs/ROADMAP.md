@@ -62,6 +62,11 @@ precision.
    slicers open and tres-diez reopens fully editable; the browser keeps
    the last scene; the desktop asks before closing unsaved work.
 8. [ ] Settings that stick: canvas size, scroll mode.
+9. [x] **Units** (v0.9). Show and type lengths in mm, cm or inches
+   (`units in`, the View menu or the canvas size); a unit after a number
+   works anywhere (`move x 5mm`). The grid is 1 inch with inches. Files
+   stay in mm. Also in v0.9: the shelf along the top, one Edit switch,
+   Shift keeps a move to one direction and V snaps onto corners.
 
 ## Phase 3: built for printing
 

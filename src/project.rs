@@ -1,6 +1,7 @@
 //! Saving and reopening a scene. A saved scene is a normal 3MF file, so
 //! slicers open it too, with tres-diez's own data inside: the editable
-//! faces (not just triangles), names, references, symmetry and the canvas.
+//! faces (not just triangles), names, references, symmetry, the canvas and
+//! the units it was worked in.
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,9 @@ const VERSION: u32 = 1;
 pub struct SceneFile {
     pub version: u32,
     pub canvas: [f32; 3],
+    /// The units it was worked in (lengths are always mm).
+    #[serde(default)]
+    pub units: Option<crate::units::Unit>,
     pub objects: Vec<ObjectFile>,
 }
 
@@ -44,6 +48,7 @@ impl SceneFile {
         SceneFile {
             version: VERSION,
             canvas: canvas.into(),
+            units: Some(crate::units::current()),
             objects: scene
                 .objects
                 .iter()

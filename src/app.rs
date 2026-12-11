@@ -17,6 +17,7 @@ use crate::render::Renderer;
 use crate::scene::Scene;
 use crate::shapes::Shape;
 use crate::transform::{Kind, Transform};
+use crate::units::{self, Unit};
 use crate::viewport::{self, Tool};
 
 /// How a two-finger scroll or a mouse wheel moves the view.
@@ -153,7 +154,11 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             picked: std::sync::mpsc::channel(),
         };
-        // The browser keeps the last scene between visits.
+        // The browser keeps the units and the last scene between visits.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(u) = crate::web::load_units().and_then(|u| Unit::parse(&u)) {
+            units::set(u);
+        }
         #[cfg(target_arch = "wasm32")]
         if let Some(text) = crate::web::load() {
             match SceneFile::from_json(&text).and_then(|f| Ok((f.objects()?, f.canvas))) {
@@ -253,9 +258,13 @@ impl App {
     /// Opens a scene saved by tres-diez, in place of the current one
     /// (Ctrl+Z brings that back).
     fn open_scene(&mut self, name: &str, file: Result<SceneFile, String>) {
-        let loaded = file.and_then(|f| Ok((f.objects()?, f.canvas)));
+        let loaded = file.and_then(|f| Ok((f.objects()?, f.canvas, f.units)));
         match loaded {
-            Ok((objects, canvas)) => {
+            Ok((objects, canvas, unit)) => {
+                // A scene opens in the units it was saved in.
+                if let Some(u) = unit {
+                    units::set(u);
+                }
                 self.edit = None;
                 self.transform = None;
                 self.scene.replace(objects);
@@ -433,9 +442,35 @@ impl App {
         })
     }
 
+    /// Mm, cm or inches, to pick from.
+    fn unit_picker(&mut self, ui: &mut egui::Ui) {
+        ui.label("Units");
+        ui.horizontal(|ui| {
+            for u in Unit::ALL {
+                if ui
+                    .selectable_label(units::current() == u, u.suffix())
+                    .on_hover_text(u.name())
+                    .clicked()
+                {
+                    self.set_unit(u);
+                }
+            }
+        });
+    }
+
+    pub fn set_unit(&mut self, unit: Unit) {
+        units::set(unit);
+        #[cfg(target_arch = "wasm32")]
+        crate::web::store_units(unit.suffix());
+        self.say(format!(
+            "Showing {}. Type a unit to use another once: 5mm, 2cm, 1in. Files stay in mm",
+            unit.name().to_lowercase()
+        ));
+    }
+
     pub(crate) fn selected_report(&self) -> String {
         self.scene.selected().map_or(String::new(), |o| {
-            format!("{}: {} mm", o.name, dims(o.mesh.size()))
+            format!("{}: {}", o.name, units::dims(o.mesh.size()))
         })
     }
 
@@ -449,11 +484,11 @@ impl App {
                 self.transform = None;
                 self.scene.add(shape.name(), shape.build());
                 self.say(format!(
-                    "Added {}: {} mm. W move, E rotate, R scale",
+                    "Added {}: {}. W move, E rotate, R scale",
                     shape.name(),
                     self.scene
                         .selected()
-                        .map_or(String::new(), |o| dims(o.mesh.size()))
+                        .map_or(String::new(), |o| units::dims(o.mesh.size()))
                 ));
             }
             Command::Export(None) => self.export_open = true,
@@ -501,7 +536,9 @@ impl App {
                 if self.scale_selected(Vec3::splat(factor)) {
                     self.measurement = None;
                     self.say(format!(
-                        "Scaled ×{factor:.4} so {measured:.2} mm became {mm} mm. {}",
+                        "Scaled ×{factor:.4} so {} became {}. {}",
+                        units::len(measured),
+                        units::len(mm),
                         self.selected_report()
                     ));
                 }
@@ -509,7 +546,7 @@ impl App {
             Command::Move(d) => {
                 let d = Vec3::from(d);
                 if self.change_selected("move", |o| o.transform(Mat4::from_translation(d))) {
-                    self.say(format!("Moved {} mm", dims_signed(d)));
+                    self.say(format!("Moved {}", units::xyz(d)));
                 }
             }
             Command::Rotate(axis, degrees) => {
@@ -581,8 +618,9 @@ impl App {
             }
             Command::Canvas([x, y, z]) => {
                 self.canvas.size = Vec3::new(x, y, z);
-                self.say(format!("Canvas: {} mm", dims(self.canvas.size)));
+                self.say(format!("Canvas: {}", units::dims(self.canvas.size)));
             }
+            Command::Units(u) => self.set_unit(u),
             Command::Undo => {
                 if self.scene.undo() {
                     self.say("Undone");
@@ -711,7 +749,8 @@ impl App {
             .collect();
         self.scene.add_copies(&changes);
         self.say(format!(
-            "{count} in a row, {step} mm apart along {axis:?}. Ctrl+Z takes them back"
+            "{count} in a row, {} apart along {axis:?}. Ctrl+Z takes them back",
+            units::len(step)
         ));
     }
 
@@ -1115,6 +1154,8 @@ impl App {
                     ScrollMode::Mouse,
                     "Always zoom (mouse wheel)",
                 );
+                ui.separator();
+                self.unit_picker(ui);
             });
             ui.menu_button("Tools", |ui| {
                 if ui.button("Select   Q").clicked() {
@@ -1177,20 +1218,25 @@ impl App {
                     "Saved"
                 });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = format!("Canvas  {} mm", dims_short(self.canvas.size));
+                let label = format!("Canvas  {}", units::dims_short(self.canvas.size));
                 ui.menu_button(label, |ui| {
-                    ui.label("Canvas size (mm). Set it to your printer's to see what fits.");
+                    ui.label("Canvas size. Set it to your printer's to see what fits.");
                     ui.horizontal(|ui| {
                         for (name, v) in [("W", 0), ("D", 1), ("H", 2)] {
                             ui.label(name);
-                            ui.add(
-                                egui::DragValue::new(&mut self.canvas.size[v])
-                                    .range(10.0..=2000.0)
-                                    .speed(1.0),
+                            length_drag(
+                                ui,
+                                &mut self.canvas.size[v],
+                                1.0,
+                                Some((10.0, 2000.0)),
+                                "",
+                                false,
                             );
                         }
                     });
                     ui.label(RichText::new("Or type: canvas 100 120 100").weak());
+                    ui.separator();
+                    self.unit_picker(ui);
                 });
             });
         });
@@ -1269,7 +1315,7 @@ impl App {
         let size = o.mesh.size();
         egui::Grid::new("info").num_columns(2).show(ui, |ui| {
             ui.label("Size");
-            ui.label(format!("{} mm", dims(size)));
+            ui.label(units::dims(size));
             ui.end_row();
             if let Some((lo, hi)) = o.mesh.bounds() {
                 ui.label("At").on_hover_text(
@@ -1290,7 +1336,7 @@ impl App {
                 ui.label("yes");
                 ui.end_row();
                 ui.label("Volume");
-                ui.label(format!("{:.2} cm³", o.mesh.volume().abs() / 1000.0));
+                ui.label(units::volume(o.mesh.volume().abs()));
             } else {
                 ui.label(
                     RichText::new(format!("no, {} open edges", o.open_edges))
@@ -1360,8 +1406,8 @@ impl App {
         match self.measurement {
             Some((a, b)) => {
                 ui.label(format!(
-                    "Last measured {:.2} mm. To match your caliper, type fix and the real size, e.g. fix 31.5",
-                    a.distance(b)
+                    "Last measured {}. To match your caliper, type fix and the real size, e.g. fix 31.5",
+                    units::len(a.distance(b))
                 ));
             }
             None => {
@@ -1812,12 +1858,7 @@ impl App {
                 *at = (lo[axis.index()] + hi[axis.index()]) / 2.0;
             }
             let i = axis.index();
-            ui.add(
-                egui::DragValue::new(at)
-                    .speed(0.1)
-                    .range(lo[i]..=hi[i])
-                    .suffix(" mm"),
-            );
+            length_drag(ui, at, 0.1, Some((lo[i], hi[i])), "", true);
             go = ui
                 .button("Cut in two")
                 .on_hover_text(
@@ -1892,7 +1933,7 @@ impl App {
                         ui.selectable_value(axis, a, format!("{a:?}"));
                     }
                 });
-            ui.add(egui::DragValue::new(step).speed(0.5).suffix(" mm"));
+            length_drag(ui, step, 0.5, None, "", true);
             ui.label("scale");
             ui.add(egui::DragValue::new(scale).range(0.1..=2.0).speed(0.005));
             ui.label("turn");
@@ -2346,14 +2387,37 @@ pub fn dims(v: Vec3) -> String {
     format!("{:.2} × {:.2} × {:.2}", v.x, v.y, v.z)
 }
 
-/// "100 × 120 × 100"
-fn dims_short(v: Vec3) -> String {
-    let n = |f: f32| format!("{f:.1}").trim_end_matches(".0").to_string();
-    format!("{} × {} × {}", n(v.x), n(v.y), n(v.z))
-}
-
-fn dims_signed(v: Vec3) -> String {
-    format!("x {:.2}, y {:.2}, z {:.2}", v.x, v.y, v.z)
+/// A box for a length: it shows and takes the chosen unit, and holds mm.
+fn length_drag(
+    ui: &mut egui::Ui,
+    mm: &mut f32,
+    speed_mm: f32,
+    range: Option<(f32, f32)>,
+    prefix: &str,
+    with_unit: bool,
+) -> egui::Response {
+    let u = units::current();
+    let mut v = *mm / u.mm();
+    // No "-0.00" for a hair below zero.
+    if v.abs() < 1e-4 {
+        v = 0.0;
+    }
+    let shown = v;
+    let mut d = egui::DragValue::new(&mut v)
+        .speed(speed_mm / u.mm())
+        .fixed_decimals(u.decimals())
+        .prefix(prefix);
+    if with_unit {
+        d = d.suffix(format!(" {}", u.suffix()));
+    }
+    if let Some((lo, hi)) = range {
+        d = d.range(lo / u.mm()..=hi / u.mm());
+    }
+    let r = ui.add(d);
+    if r.changed() && v != shown {
+        *mm = v * u.mm();
+    }
+    r
 }
 
 /// Edit mode's tools, for the menu.
@@ -2395,17 +2459,10 @@ fn position_row(ui: &mut egui::Ui, at: Vec3) -> (Option<Vec3>, bool) {
     let mut out = None;
     let mut active = false;
     for i in 0..3 {
-        // No "-0.00" for a hair below zero.
-        let shown = if at[i].abs() < 1e-4 { 0.0 } else { at[i] };
-        let mut v = shown;
-        let r = ui.add(
-            egui::DragValue::new(&mut v)
-                .speed(0.1)
-                .fixed_decimals(2)
-                .prefix(["x ", "y ", "z "][i]),
-        );
+        let mut v = at[i];
+        let r = length_drag(ui, &mut v, 0.1, None, ["x ", "y ", "z "][i], false);
         active |= r.dragged() || r.has_focus();
-        if r.changed() && v != shown {
+        if v != at[i] {
             let mut d = Vec3::ZERO;
             d[i] = v - at[i];
             out = Some(d);

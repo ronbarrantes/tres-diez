@@ -101,6 +101,19 @@ pub fn load() -> Option<String> {
     storage()?.get_item(STORE_KEY).ok()?
 }
 
+const UNITS_KEY: &str = "tres-diez-units";
+
+/// Remembers the chosen units for next visit.
+pub fn store_units(unit: &str) {
+    if let Some(s) = storage() {
+        let _ = s.set_item(UNITS_KEY, unit);
+    }
+}
+
+pub fn load_units() -> Option<String> {
+    storage()?.get_item(UNITS_KEY).ok()?
+}
+
 /// If the app crashes, says so on the page (and in the console) with the
 /// reason, instead of leaving a frozen picture.
 pub fn show_crashes() {
