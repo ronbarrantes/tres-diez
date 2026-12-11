@@ -51,8 +51,11 @@ what fits: click **Canvas** at the top right, or type
 Like Maya: **W** moves, **E** rotates, **R** scales the selected object
 (or use the buttons on the left).
 
-- It follows the pointer. Moves slide along the floor, so things keep
-  their height.
+- With the key, it follows the pointer from where it is. Moves slide
+  along the floor, so things keep their height.
+- With the button, drag it: press, move, and let go where you want it.
+  The key works this way too: while moving, a drag carries the object
+  instead of turning the view.
 - **X**, **Y** or **Z** locks it to an axis; press it again to free it.
 - Type a number for an exact amount: `W`, `X`, `30`, **Enter** moves 30 mm
   along X. Rotate takes degrees (around Z unless you pick an axis), scale

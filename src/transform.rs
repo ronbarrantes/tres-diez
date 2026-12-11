@@ -46,6 +46,10 @@ pub struct Transform {
     /// The corner it's held by: with Shift, this lands exactly on a corner
     /// under the pointer.
     pub anchor: Option<Vec3>,
+    /// Started from a button or menu (the pointer wasn't in the view): it
+    /// waits for a drag instead of following the pointer. Unknown until
+    /// the view first sees it.
+    pub by_drag: Option<bool>,
 }
 
 /// Turns world points into screen points and back, for working out drags.
@@ -63,6 +67,11 @@ fn on_level(ray: (Vec3, Vec3), z: f32) -> Option<Vec3> {
     }
     let t = (z - o.z) / d.z;
     (t > 0.0).then(|| o + d * t)
+}
+
+/// Close enough to the camera for following the floor to feel right.
+fn near(camera: &Camera, p: Vec3) -> bool {
+    p.distance(camera.eye()) < camera.distance * 4.0
 }
 
 impl Transform {
@@ -90,6 +99,7 @@ impl Transform {
             extrude: false,
             undo_on_cancel: false,
             anchor: None,
+            by_drag: None,
         }
     }
 
@@ -178,7 +188,15 @@ impl Transform {
                             let d = match level {
                                 // Looking nearly flat along the floor: follow the
                                 // screen instead.
-                                (Some(a), Some(b)) if camera.back().z.abs() > 0.12 => b - a,
+                                // Near the horizon a tiny step is a long way
+                                // off: follow the screen there too.
+                                (Some(a), Some(b))
+                                    if camera.back().z.abs() > 0.12
+                                        && near(camera, a)
+                                        && near(camera, b) =>
+                                {
+                                    b - a
+                                }
                                 _ => {
                                     let per_point = camera_mm_per_point(camera, view_height);
                                     (camera.right() * delta.x - camera.up() * delta.y) * per_point
